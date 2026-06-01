@@ -1,0 +1,36 @@
+control_socket_path = "/sockets/rf-backend-control.sock"
+metrics_port = 21314
+buffer_time_ms = 100
+min_pool_buffers = 1
+memory_limit_mb = 512
+shutdown_timeout = 5
+log_level = "info"
+
+[health]
+address = "0.0.0.0"
+port = 21313
+
+[observability]
+name = "rf-backend"
+domain = "rf"
+
+[source]
+type = "simulated_tone"
+format = "complex_f32"
+sample_rate = 32000
+block_size = 1024
+center_frequency_hz = 106300000
+frequency_hz = 1000.0
+amplitude = 0.5
+channel_id = 0
+
+[copy]
+enabled = true
+
+[format_conversion]
+target_format = "complex_int16"
+
+[[sinks]]
+name = "dynamic-udp-0"
+type = "udp"
+destinations = []

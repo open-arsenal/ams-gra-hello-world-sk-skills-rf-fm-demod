@@ -1,0 +1,11 @@
+{
+  "control_address": "127.0.0.1:21203",
+  "data_host": "127.0.0.1",
+  "log_level": "info",
+  "client_id": "rf-fm-demod-skill",
+  "face_id": 0,
+  "va_definition_id": 0,
+  "va_instance_id": 0,
+  "rx_element_group_label": "0",
+  "rx_stream_id": 0
+}

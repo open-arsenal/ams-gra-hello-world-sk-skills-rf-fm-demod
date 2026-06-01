@@ -1,0 +1,5 @@
+tcp_addr = "0.0.0.0:21203"
+metrics_port = 21318
+
+[routes]
+"/squall.rf.control.v1.SquallRfControl/" = "/sockets/rf-backend-control.sock"

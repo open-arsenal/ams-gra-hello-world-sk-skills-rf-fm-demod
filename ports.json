@@ -1,0 +1,8 @@
+[
+  {
+    "variable": "RF_FM_SKILL_AUDIO_TCP_PORT",
+    "default": 21602,
+    "protocol": "tcp",
+    "description": "RF FM Demod raw S16_LE PCM audio stream"
+  }
+]

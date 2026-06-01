@@ -1,0 +1,6 @@
+{
+  "1": {
+    "config": "/etc/rf-fm-demod/provider.json",
+    "library": "/usr/lib64/librf_mel.so"
+  }
+}

@@ -1,0 +1,3 @@
+services:
+  rf-fm-demod-skill:
+    command: ["--config", "/etc/rf-fm-demod/hitl-95_3.json"]

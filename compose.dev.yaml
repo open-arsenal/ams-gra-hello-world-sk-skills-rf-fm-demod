@@ -1,0 +1,27 @@
+# Dev overlay — uses builder image for local rebuild capability.
+#
+# Usage:
+#   podman-compose -f compose.yaml -f compose.dev.yaml up
+#   podman-compose -f compose.yaml -f compose.dev.yaml up --build
+
+services:
+  rf-fm-demod-skill:
+    build:
+      context: .
+      dockerfile: Containerfile
+      target: builder
+    image: registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/skills/rf-fm-demod/builder:latest
+    network_mode: host
+    volumes:
+      - .:/workspace:Z
+      - rf-fm-demod-build:/workspace/build
+      - rf-fm-demod-vcpkg-downloads:/opt/vcpkg/downloads
+      - ./config/rf_mel_registry.json:/etc/rf-fm-demod/rf_mel_registry.json:ro
+      - ./vendor/libs/librf_mel.so:/usr/lib64/librf_mel.so:ro,Z
+    working_dir: /workspace
+    command: /workspace/build/rf-fm-demod --config /workspace/config/default.json
+
+volumes:
+  rf-fm-demod-build:
+  rf-fm-demod-vcpkg-downloads:
+

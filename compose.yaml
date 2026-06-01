@@ -1,0 +1,15 @@
+# RF FM Demod — Default compose
+#
+# Runs the published RF FM Demod image. Local source builds use the
+# compose.build.yaml overlay via `make compose-build-up`.
+
+services:
+  rf-fm-demod-skill:
+    image: registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/skills/rf-fm-demod:latest
+    container_name: rf-fm-demod-skill
+    restart: on-failure
+    environment:
+      RF_FM_SKILL_OWP_PORT: ${RF_FM_SKILL_OWP_PORT-21402}
+      RF_FM_SKILL_MISSION_NAME: ${RF_FM_SKILL_MISSION_NAME-mission}
+      RF_FM_SKILL_LOG_LEVEL: ${RF_FM_SKILL_LOG_LEVEL-info}
+    network_mode: host

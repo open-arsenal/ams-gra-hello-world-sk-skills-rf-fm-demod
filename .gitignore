@@ -1,0 +1,17 @@
+build/
+.cache/
+tmp/
+docs/api/
+THIRD_PARTY_LICENSES.html
+*.tar.gz
+rf-fm-demod-*-devkit/
+rf-fm-demod-*/
+sboms/
+
+audio/*
+!audio/README.md
+
+vendor/libs/*
+!vendor/libs/.gitkeep
+vendor/ams-interfaces/
+vendor/ams-libraries/

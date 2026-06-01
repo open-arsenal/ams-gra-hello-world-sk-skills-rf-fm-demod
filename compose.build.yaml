@@ -1,0 +1,13 @@
+# RF FM Demod — Local source-build compose overlay
+#
+# Usage:
+#   make compose-build-up
+
+services:
+  rf-fm-demod-skill:
+    build:
+      context: .
+      dockerfile: Containerfile
+      target: runtime
+    image: registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/skills/rf-fm-demod:latest
+    network_mode: host
