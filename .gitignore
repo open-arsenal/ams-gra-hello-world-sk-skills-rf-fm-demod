@@ -4,6 +4,7 @@ tmp/
 docs/api/
 THIRD_PARTY_LICENSES.html
 *.tar.gz
+*.tar.zst
 rf-fm-demod-*-devkit/
 rf-fm-demod-*/
 sboms/

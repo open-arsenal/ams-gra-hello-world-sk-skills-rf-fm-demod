@@ -1,0 +1,16 @@
+kind: ZarfPackageConfig
+metadata:
+  name: rf-fm-demod
+  version: 2026.06.01
+
+components:
+  - name: rf-fm-demod
+    required: true
+    manifests:
+      - name: rf-fm-demod
+        namespace: rf-fm-demod
+        files:
+          - deploy/kubernetes/configmap.yaml
+          - deploy/kubernetes/deployment.yaml
+    images:
+      - registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/skills/rf-fm-demod:v2026.06.01
