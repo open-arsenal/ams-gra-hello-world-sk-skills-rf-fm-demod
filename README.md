@@ -34,7 +34,9 @@ make validate-rf-mel
 
 `make gate-fast` and `make gate` run source-mounted build/test checks without requiring implementation-specific artifacts. `make integration-gate` additionally validates the staged AMS GRA RF MEL shared library (e.g., MEL provider) and runs the compose-backed integration smoke test, so the Squall RF and Couloir images (matching the configured `SQUALL_MEL_VERSION`) must already exist in the local container image store. Local validation does not download package files or pull container images.
 
-CI downloads `librf_mel.so` into `vendor/libs/librf_mel.so` during builder-image creation. CI verifies the configured Squall RF and Couloir image references, runs a runtime image packaging smoke check, and publishes generated API docs as job artifacts, but it does not launch the compose-backed smoke stack.
+CI resolves Squall relative to this skill's namespace (`${CI_PROJECT_NAMESPACE%/skills}/sensors/squall`) by default. Each native builder-image build downloads `libsquall_rf_mel-${SQUALL_MEL_VERSION}-el10-${ARCH}.so` from that project's generic package registry into `vendor/libs/librf_mel.so`. Runtime builds require Squall RF and Couloir images from `${CI_REGISTRY}` under the same project path, using the same `SQUALL_MEL_VERSION` tag for both amd64 and arm64. See [CI variables](docs/configuration.md#ci-variables) for project, registry, and image overrides.
+
+CI runs a runtime image packaging smoke check and publishes generated API docs as job artifacts, but it does not launch the compose-backed smoke stack.
 
 ## Quick Start
 
@@ -137,7 +139,7 @@ See [docs/architecture.md](docs/architecture.md) for current component details a
 
 The runtime requires `--config <path>` and reads RF MEL registry settings, sample-rate settings, audio output TCP port, C2 settings, detection settings, report rate limiting, UCI identity names, and logging controls from a JSON file and environment variables.
 
-Release and devkit bundles include `compose.yaml`, `env.example`, `config/`, and `manifest.json`.
+Release and devkit bundles include `compose.yaml`, `env.example`, `config/`, and `manifest.json`. Bundle names and their image archive filenames carry an `amd64` or `arm64` suffix. Each manifest records `arch` and the relative paths to its image archives; software bills of materials (SBOMs) describe the matching architecture's images.
 
 See [docs/configuration.md](docs/configuration.md) for details.
 

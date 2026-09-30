@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 # scripts/bundle.sh — Produce a release artifact tar for rf-fm-demod.
 #
-# Usage: scripts/bundle.sh <variant> <tag>
+# Usage: scripts/bundle.sh <variant> <tag> <arch>
 #   variant: "runtime" or "devkit"
 #   tag:     release tag, e.g. "v2026.03.27"
+#   arch:    architecture string, e.g. "amd64" or "arm64"
 #
-# Outputs: ./<project>-<tag>.tar.gz or ./<project>-<tag>-devkit.tar.gz
+# Outputs: ./<project>-<tag>-<arch>.tar.gz or ./<project>-<tag>-devkit-<arch>.tar.gz
 # Exit 0 on success, non-zero on failure.
 
 set -euo pipefail
 
 PROJECT="rf-fm-demod"
-VARIANT="${1:?Usage: bundle.sh <runtime|devkit> <tag>}"
-TAG="${2:?Usage: bundle.sh <runtime|devkit> <tag>}"
+VARIANT="${1:?Usage: bundle.sh <runtime|devkit> <tag> <arch>}"
+TAG="${2:?Usage: bundle.sh <runtime|devkit> <tag> <arch>}"
+ARCH="${3:?Usage: bundle.sh <runtime|devkit> <tag> <arch>}"
 COMMIT="${CI_COMMIT_SHA:-$(git rev-parse HEAD)}"
 SHORT_SHA="${CI_COMMIT_SHORT_SHA:-$(git rev-parse --short HEAD)}"
 PIPELINE_URL="${CI_PIPELINE_URL:-local}"
@@ -25,14 +27,14 @@ if [[ "$VARIANT" != "runtime" && "$VARIANT" != "devkit" ]]; then
 fi
 
 if [[ "$VARIANT" == "devkit" ]]; then
-  BUNDLE_DIR="${PROJECT}-${TAG}-devkit"
+  BUNDLE_DIR="${PROJECT}-${TAG}-devkit-${ARCH}"
   OUTPUT="${BUNDLE_DIR}.tar.gz"
 else
-  BUNDLE_DIR="${PROJECT}-${TAG}"
+  BUNDLE_DIR="${PROJECT}-${TAG}-${ARCH}"
   OUTPUT="${BUNDLE_DIR}.tar.gz"
 fi
 
-echo "=== Bundling ${PROJECT} ${TAG} (${VARIANT}) ==="
+echo "=== Bundling ${PROJECT} ${TAG} (${VARIANT} / ${ARCH}) ==="
 
 require_file() {
   local path="$1"
@@ -54,11 +56,11 @@ mkdir -p "${BUNDLE_DIR}/images"
 
 # ── Save container images ─────────────────────────────────────────────────────
 echo "Saving runtime image..."
-buildah push "${REGISTRY}:${TAG}" "docker-archive:${BUNDLE_DIR}/images/${PROJECT}-${TAG}.tar:${REGISTRY}:${TAG}"
+buildah push "${REGISTRY}:${TAG}" "docker-archive:${BUNDLE_DIR}/images/${PROJECT}-${TAG}-${ARCH}.tar:${REGISTRY}:${TAG}"
 
 if [[ "$VARIANT" == "devkit" ]]; then
   echo "Saving builder image..."
-  buildah push "${REGISTRY}/builder:${TAG}" "docker-archive:${BUNDLE_DIR}/images/${PROJECT}-builder-${TAG}.tar:${REGISTRY}/builder:${TAG}"
+  buildah push "${REGISTRY}/builder:${TAG}" "docker-archive:${BUNDLE_DIR}/images/${PROJECT}-builder-${TAG}-${ARCH}.tar:${REGISTRY}/builder:${TAG}"
 fi
 
 # ── Copy compose, config ──────────────────────────────────────────────────────
@@ -66,6 +68,14 @@ cp compose.yaml "${BUNDLE_DIR}/compose.yaml"
 set_compose_image "${BUNDLE_DIR}/compose.yaml" "${REGISTRY}:${TAG}"
 cp env.example "${BUNDLE_DIR}/env.example"
 cp -r config "${BUNDLE_DIR}/config"
+
+# ── Extract native binaries into bundle ───────────────────────────────────────
+echo "Extracting native binaries into ${BUNDLE_DIR}/bin..."
+mkdir -p "${BUNDLE_DIR}/bin"
+CTR=$(buildah from --arch="${ARCH}" "${REGISTRY}/builder:${TAG}")
+buildah run "$CTR" cat /build/build/${PROJECT} > "${BUNDLE_DIR}/bin/${PROJECT}"
+buildah rm "$CTR"
+chmod +x "${BUNDLE_DIR}/bin/${PROJECT}"
 
 # ── Assemble LICENSE/LICENSES/ and sboms/ directories ─────────────────────────
 mkdir -p "${BUNDLE_DIR}/LICENSES" "${BUNDLE_DIR}/sboms"
@@ -118,6 +128,7 @@ jq -n \
   --arg pipeline_url "$PIPELINE_URL" \
   --arg created_at "$CREATED_AT" \
   --arg variant "$VARIANT" \
+  --arg arch "$ARCH" \
   --arg registry "$REGISTRY" \
   --slurpfile ports ports.json \
   '{
@@ -127,6 +138,7 @@ jq -n \
     pipeline_url: $pipeline_url,
     created_at: $created_at,
     variant: $variant,
+    arch: $arch,
     license: "Apache-2.0",
     images: (
       if $variant == "devkit" then
@@ -135,13 +147,13 @@ jq -n \
             name: $project,
             tag: $tag,
             registry: $registry,
-            file: "images/\\($project)-\\($tag).tar"
+            file: "images/\($project)-\($tag)-\($arch).tar"
           },
           {
-            name: "\\($project)-builder",
+            name: "\($project)-builder",
             tag: $tag,
-            registry: "\\($registry)/builder",
-            file: "images/\\($project)-builder-\\($tag).tar"
+            registry: "\($registry)/builder",
+            file: "images/\($project)-builder-\($tag)-\($arch).tar"
           }
         ]
       else
@@ -150,7 +162,7 @@ jq -n \
             name: $project,
             tag: $tag,
             registry: $registry,
-            file: "images/\\($project)-\\($tag).tar"
+            file: "images/\($project)-\($tag)-\($arch).tar"
           }
         ]
       end

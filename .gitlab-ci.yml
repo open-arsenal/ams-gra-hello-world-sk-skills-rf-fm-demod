@@ -5,17 +5,17 @@ include:
   - template: Jobs/SAST-IaC.gitlab-ci.yml
 
 variables:
+  RUNNER_TAG_LINUX_AMD64_MEDIUM: "saas-linux-medium-amd64"
+  RUNNER_TAG_LINUX_AMD64_LARGE: "saas-linux-large-amd64"
+  RUNNER_TAG_LINUX_ARM64_MEDIUM: "saas-linux-medium-arm64"
+  RUNNER_TAG_LINUX_ARM64_LARGE: "saas-linux-large-arm64"
   CI_IMAGE_PREFIX: ""
   BUILD_IMAGE: "${CI_IMAGE_PREFIX}quay.io/almalinuxorg/almalinux:10.1-20260129"
   RUNTIME_IMAGE: "${CI_IMAGE_PREFIX}quay.io/almalinuxorg/10-micro:10.1-20260129"
-  BUILDAH_IMAGE: "${CI_IMAGE_PREFIX}quay.io/buildah/stable:latest"
-  SQUALL_MEL_VERSION: "v2026.06.01"
-  SQUALL_MEL_REGISTRY: "registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/sensors/squall"
-  SQUALL_RF_IMAGE: "${SQUALL_MEL_REGISTRY}/rf:${SQUALL_MEL_VERSION}"
-  SQUALL_COULOIR_IMAGE: "${SQUALL_MEL_REGISTRY}/couloir:${SQUALL_MEL_VERSION}"
-  SQUALL_MEL_PACKAGE_PROJECT: "open-arsenal%2Fams-gra%2Fhello-world-sk%2Fsensors%2Fsquall"
+  BUILDAH_IMAGE: "${CI_IMAGE_PREFIX}quay.io/buildah/stable:v1.43.0-immutable"
+  RELEASE_CLI_IMAGE: "${CI_IMAGE_PREFIX}registry.gitlab.com/gitlab-org/cli:latest"
+  SQUALL_MEL_VERSION: "v2026.09.01"
   SQUALL_MEL_PACKAGE_NAME: "squall"
-  SQUALL_MEL_PACKAGE_URL: "${CI_API_V4_URL}/projects/${SQUALL_MEL_PACKAGE_PROJECT}/packages/generic/${SQUALL_MEL_PACKAGE_NAME}/${SQUALL_MEL_VERSION}/libsquall_rf_mel.so"
 
 workflow:
   rules:
@@ -31,73 +31,116 @@ stages:
   - build-builder
   - validate
   - build
+  - manifest
   - test
   - sbom
   - release
 
-# Build the builder stage first, then validate inside this exact image.
-build-builder:
+# ── Build Builder (first — all subsequent stages use this image) ──────────────
+
+.build-builder-native:
   stage: build-builder
   image: $BUILDAH_IMAGE
   rules:
     - if: $CI_COMMIT_TAG
       when: never
     - when: on_success
-  variables:
-    BUILDER_IMAGE_SHA: "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}"
   before_script:
     - buildah --version
     - buildah login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
     - dnf install -y python3 binutils
     - mkdir -p vendor/libs
-    - >-
-      curl --fail-with-body --location --header "JOB-TOKEN: ${CI_JOB_TOKEN}"
-      --output vendor/libs/librf_mel.so
-      "${SQUALL_MEL_PACKAGE_URL}"
+    # Resolve Squall relative to this skill's namespace, as with Squall's dependency clones.
+    - |
+      SQUALL_PROJECT_PATH="${SQUALL_REPO_PATH:-${CI_PROJECT_NAMESPACE%/skills}/sensors/squall}"
+      SQUALL_MEL_PACKAGE_PROJECT=$(printf '%s' "${SQUALL_PROJECT_PATH}" | sed 's|/|%2F|g')
+      SQUALL_MEL_PACKAGE_URL="${CI_API_V4_URL}/projects/${SQUALL_MEL_PACKAGE_PROJECT}/packages/generic/${SQUALL_MEL_PACKAGE_NAME}/${SQUALL_MEL_VERSION}/libsquall_rf_mel-${SQUALL_MEL_VERSION}-el10-${ARCH}.so"
+      curl --fail-with-body --location --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
+        --output vendor/libs/librf_mel.so \
+        "${SQUALL_MEL_PACKAGE_URL}"
     - python3 scripts/validate_rf_mel.py --path vendor/libs/librf_mel.so
   script:
     - mkdir -p vendor/ams-interfaces
     - rm -rf vendor/ams-interfaces/mel vendor/ams-interfaces/rfmel
-    - git clone --depth 1 "https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/open-arsenal/ams-gra/hello-world-sk/interfaces/common-mel.git" vendor/ams-interfaces/mel
-    - git clone --depth 1 "https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/open-arsenal/ams-gra/hello-world-sk/interfaces/rf-mel.git" vendor/ams-interfaces/rfmel
-    - git clone --depth 1 "https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/open-arsenal/ams-gra/hello-world-sk/libraries/ams-math.git" vendor/ams-interfaces/rfmel/ams-math
-    - git clone --depth 1 "https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/open-arsenal/ams-gra/hello-world-sk/libraries/ams-vita.git" vendor/ams-interfaces/rfmel/ams-vita
+    - INTERFACES_URL="https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/${INTERFACES_REPO_PATH:-${CI_PROJECT_NAMESPACE%/skills}/interfaces}"
+    - LIBRARIES_URL="https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/${LIBRARIES_REPO_PATH:-${CI_PROJECT_NAMESPACE%/skills}/libraries}"
+    - git clone --depth 1 "${INTERFACES_URL}/common-mel.git" vendor/ams-interfaces/mel
+    - git clone --depth 1 "${INTERFACES_URL}/rf-mel.git" vendor/ams-interfaces/rfmel
+    - git clone --depth 1 "${LIBRARIES_URL}/ams-math.git" vendor/ams-interfaces/rfmel/ams-math
+    - git clone --depth 1 "${LIBRARIES_URL}/ams-vita.git" vendor/ams-interfaces/rfmel/ams-vita
     - >-
       buildah bud --target builder
       --build-arg BUILD_IMAGE="${BUILD_IMAGE}"
-      -t "${BUILDER_IMAGE_SHA}" -f Containerfile .
-    - buildah push "${BUILDER_IMAGE_SHA}"
+      -t "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}-${ARCH}"
+      -f Containerfile .
     - |
-      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
-        EXTRA_TAG="${CI_REGISTRY_IMAGE}/builder:latest"
-      else
-        EXTRA_TAG="${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_REF_SLUG}"
-      fi
-      buildah tag "${BUILDER_IMAGE_SHA}" "${EXTRA_TAG}"
-      buildah push "${EXTRA_TAG}"
-      echo "Pushed ${BUILDER_IMAGE_SHA} and ${EXTRA_TAG}"
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah push --retry 0 "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}-${ARCH}" && break
+      done || exit 1
+    - |
+      EXTRA_TAG="${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_REF_SLUG}-${ARCH}"
+      buildah tag "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}-${ARCH}" "${EXTRA_TAG}"
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah push --retry 0 "${EXTRA_TAG}" && break
+      done || exit 1
+      echo "Pushed ${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}-${ARCH} and ${EXTRA_TAG}"
 
-# Validate in the project builder image.
-validate:
+build-builder-amd64:
+  extends: .build-builder-native
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_LARGE
+  variables:
+    ARCH: amd64
+
+build-builder-arm64:
+  extends: .build-builder-native
+  tags:
+    - $RUNNER_TAG_LINUX_ARM64_LARGE
+  variables:
+    ARCH: arm64
+
+# ── Validate (runs in the builder image, parallel) ────────────────────────────
+
+.validate-native:
   stage: validate
-  image: "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}"
-  needs:
-    - job: build-builder
-      optional: true
   script:
     - mkdir -p vendor/ams-interfaces
     - rm -rf vendor/ams-interfaces/mel vendor/ams-interfaces/rfmel
-    - git clone --depth 1 "https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/open-arsenal/ams-gra/hello-world-sk/interfaces/common-mel.git" vendor/ams-interfaces/mel
-    - git clone --depth 1 "https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/open-arsenal/ams-gra/hello-world-sk/interfaces/rf-mel.git" vendor/ams-interfaces/rfmel
-    - git clone --depth 1 "https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/open-arsenal/ams-gra/hello-world-sk/libraries/ams-math.git" vendor/ams-interfaces/rfmel/ams-math
-    - git clone --depth 1 "https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/open-arsenal/ams-gra/hello-world-sk/libraries/ams-vita.git" vendor/ams-interfaces/rfmel/ams-vita
+    - INTERFACES_URL="https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/${INTERFACES_REPO_PATH:-${CI_PROJECT_NAMESPACE%/skills}/interfaces}"
+    - LIBRARIES_URL="https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/${LIBRARIES_REPO_PATH:-${CI_PROJECT_NAMESPACE%/skills}/libraries}"
+    - git clone --depth 1 "${INTERFACES_URL}/common-mel.git" vendor/ams-interfaces/mel
+    - git clone --depth 1 "${INTERFACES_URL}/rf-mel.git" vendor/ams-interfaces/rfmel
+    - git clone --depth 1 "${LIBRARIES_URL}/ams-math.git" vendor/ams-interfaces/rfmel/ams-math
+    - git clone --depth 1 "${LIBRARIES_URL}/ams-vita.git" vendor/ams-interfaces/rfmel/ams-vita
     - make host-gate
+
+validate-amd64:
+  extends: .validate-native
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
+  image: "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}-amd64"
+  needs:
+    - job: build-builder-amd64
+      optional: true
+
+validate-arm64:
+  extends: .validate-native
+  tags:
+    - $RUNNER_TAG_LINUX_ARM64_MEDIUM
+  image: "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}-arm64"
+  needs:
+    - job: build-builder-arm64
+      optional: true
 
 audit:
   stage: validate
-  image: "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}"
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
+  image: "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}-amd64"
   needs:
-    - job: build-builder
+    - job: build-builder-amd64
       optional: true
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
@@ -106,10 +149,12 @@ audit:
   script:
     - mkdir -p vendor/ams-interfaces
     - rm -rf vendor/ams-interfaces/mel vendor/ams-interfaces/rfmel
-    - git clone --depth 1 "https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/open-arsenal/ams-gra/hello-world-sk/interfaces/common-mel.git" vendor/ams-interfaces/mel
-    - git clone --depth 1 "https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/open-arsenal/ams-gra/hello-world-sk/interfaces/rf-mel.git" vendor/ams-interfaces/rfmel
-    - git clone --depth 1 "https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/open-arsenal/ams-gra/hello-world-sk/libraries/ams-math.git" vendor/ams-interfaces/rfmel/ams-math
-    - git clone --depth 1 "https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/open-arsenal/ams-gra/hello-world-sk/libraries/ams-vita.git" vendor/ams-interfaces/rfmel/ams-vita
+    - INTERFACES_URL="https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/${INTERFACES_REPO_PATH:-${CI_PROJECT_NAMESPACE%/skills}/interfaces}"
+    - LIBRARIES_URL="https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/${LIBRARIES_REPO_PATH:-${CI_PROJECT_NAMESPACE%/skills}/libraries}"
+    - git clone --depth 1 "${INTERFACES_URL}/common-mel.git" vendor/ams-interfaces/mel
+    - git clone --depth 1 "${INTERFACES_URL}/rf-mel.git" vendor/ams-interfaces/rfmel
+    - git clone --depth 1 "${LIBRARIES_URL}/ams-math.git" vendor/ams-interfaces/rfmel/ams-math
+    - git clone --depth 1 "${LIBRARIES_URL}/ams-vita.git" vendor/ams-interfaces/rfmel/ams-vita
     - make host-audit
     - make host-licenses
     - make host-docs
@@ -119,30 +164,33 @@ audit:
       - docs/api/
     expire_in: 90 days
 
-# Build the runtime image using the cached builder from the registry.
-build-runtime:
+# ── Build (runtime image) ────────────────────────────────────────────────────
+
+.build-runtime-native:
   stage: build
   image: $BUILDAH_IMAGE
   rules:
     - if: $CI_COMMIT_TAG
       when: never
     - when: on_success
-  needs:
-    - build-builder
-    - validate
   variables:
-    IMAGE_SHA: "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}"
+    IMAGE_SHA: "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}-${ARCH}"
     BUILDER_PREFIX: "${CI_REGISTRY_IMAGE}/"
-    BUILDER_TAG: ":${CI_COMMIT_SHORT_SHA}"
+    BUILDER_TAG: ":${CI_COMMIT_SHORT_SHA}-${ARCH}"
   before_script:
     - buildah --version
     - buildah login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
-    # Verify released Squall images are available; CI does not launch the compose smoke stack.
-    - buildah pull "${SQUALL_RF_IMAGE}"
-    - buildah pull "${SQUALL_COULOIR_IMAGE}"
+    # Resolve prerequisite images from the same Squall project and release as the RF MEL package.
+    - SQUALL_PROJECT_PATH="${SQUALL_REPO_PATH:-${CI_PROJECT_NAMESPACE%/skills}/sensors/squall}"
+    - SQUALL_MEL_REGISTRY="${SQUALL_MEL_REGISTRY:-${CI_REGISTRY}/${SQUALL_PROJECT_PATH}}"
+    - SQUALL_RF_IMAGE="${SQUALL_RF_IMAGE:-${SQUALL_MEL_REGISTRY}/rf:${SQUALL_MEL_VERSION}}"
+    - SQUALL_COULOIR_IMAGE="${SQUALL_COULOIR_IMAGE:-${SQUALL_MEL_REGISTRY}/couloir:${SQUALL_MEL_VERSION}}"
+    - buildah pull --arch="${ARCH}" "${SQUALL_RF_IMAGE}"
+    - buildah pull --arch="${ARCH}" "${SQUALL_COULOIR_IMAGE}"
   script:
     - >-
       buildah bud
+      --format docker
       --build-arg BUILD_IMAGE="${BUILD_IMAGE}"
       --build-arg RUNTIME_IMAGE="${RUNTIME_IMAGE}"
       --build-arg BUILDER_PREFIX="${BUILDER_PREFIX}"
@@ -152,39 +200,150 @@ build-runtime:
       CTR=$(buildah from "${IMAGE_SHA}")
       buildah run "$CTR" /bin/sh -c 'test -r /etc/rf-fm-demod/config.json && output=$(/usr/local/bin/rf-fm-demod 2>&1 || true); case "$output" in *"usage: rf-fm-demod --config <path>"*) exit 0 ;; *) echo "$output"; exit 1 ;; esac'
       buildah rm "$CTR"
-    - buildah push "${IMAGE_SHA}"
     - |
-      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
-        EXTRA_TAG="${CI_REGISTRY_IMAGE}:latest"
-      else
-        EXTRA_TAG="${CI_REGISTRY_IMAGE}:${CI_COMMIT_REF_SLUG}"
-      fi
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah push --retry 0 "${IMAGE_SHA}" && break
+      done || exit 1
+    - |
+      EXTRA_TAG="${CI_REGISTRY_IMAGE}:${CI_COMMIT_REF_SLUG}-${ARCH}"
       buildah tag "${IMAGE_SHA}" "${EXTRA_TAG}"
-      buildah push "${EXTRA_TAG}"
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah push --retry 0 "${EXTRA_TAG}" && break
+      done || exit 1
       echo "Pushed ${IMAGE_SHA} and ${EXTRA_TAG}"
+
+build-runtime-amd64:
+  extends: .build-runtime-native
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_LARGE
+  variables:
+    ARCH: amd64
+
+build-runtime-arm64:
+  extends: .build-runtime-native
+  tags:
+    - $RUNNER_TAG_LINUX_ARM64_LARGE
+  variables:
+    ARCH: arm64
+
+# ── Manifest (stitch archs) ──────────────────────────────────────────────────
+
+manifest-builder:
+  stage: manifest
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
+  image: $BUILDAH_IMAGE
+  needs:
+    - build-builder-amd64
+    - build-builder-arm64
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - when: on_success
+  before_script:
+    - buildah --version
+    - buildah login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
+  script:
+    - buildah manifest create "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}"
+    - buildah manifest add "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}" "docker://${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}-amd64"
+    - buildah manifest add "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}" "docker://${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}-arm64"
+    - |
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah manifest push --all --retry 0 "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}" "docker://${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}" && break
+      done || exit 1
+    - |
+      EXTRA_TAG="${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_REF_SLUG}"
+      buildah manifest create "${EXTRA_TAG}"
+      buildah manifest add "${EXTRA_TAG}" "docker://${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}-amd64"
+      buildah manifest add "${EXTRA_TAG}" "docker://${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}-arm64"
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah manifest push --all --retry 0 "${EXTRA_TAG}" "docker://${EXTRA_TAG}" && break
+      done || exit 1
+      echo "Pushed builder manifests for ${CI_COMMIT_SHORT_SHA} and ${CI_COMMIT_REF_SLUG}"
+
+manifest-runtime:
+  stage: manifest
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
+  image: $BUILDAH_IMAGE
+  needs:
+    - build-runtime-amd64
+    - build-runtime-arm64
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - when: on_success
+  before_script:
+    - buildah --version
+    - buildah login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
+  script:
+    - buildah manifest create "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}"
+    - buildah manifest add "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}" "docker://${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}-amd64"
+    - buildah manifest add "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}" "docker://${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}-arm64"
+    - |
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah manifest push --all --retry 0 "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}" "docker://${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}" && break
+      done || exit 1
+    - |
+      EXTRA_TAG="${CI_REGISTRY_IMAGE}:${CI_COMMIT_REF_SLUG}"
+      buildah manifest create "${EXTRA_TAG}"
+      buildah manifest add "${EXTRA_TAG}" "docker://${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}-amd64"
+      buildah manifest add "${EXTRA_TAG}" "docker://${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}-arm64"
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah manifest push --all --retry 0 "${EXTRA_TAG}" "docker://${EXTRA_TAG}" && break
+      done || exit 1
+      echo "Pushed runtime manifests for ${CI_COMMIT_SHORT_SHA} and ${CI_COMMIT_REF_SLUG}"
+
+# ── AppSec ────────────────────────────────────────────────────────────────────
 
 container_scanning:
   stage: test
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
   needs:
-    - build-runtime
+    - build-runtime-amd64
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   variables:
-    CS_IMAGE: "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}"
+    CS_IMAGE: "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}-amd64"
+
+container_scanning_arm64:
+  extends: container_scanning
+  stage: test
+  tags:
+    - $RUNNER_TAG_LINUX_ARM64_MEDIUM
+  needs:
+    - build-runtime-arm64
+  variables:
+    CS_IMAGE: "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}-arm64"
 
 container_scanning_builder:
   extends: container_scanning
   needs:
-    - build-builder
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - build-builder-amd64
   variables:
-    CS_IMAGE: "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}"
+    CS_IMAGE: "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}-amd64"
+
+container_scanning_builder_arm64:
+  extends: container_scanning_builder
+  tags:
+    - $RUNNER_TAG_LINUX_ARM64_MEDIUM
+  needs:
+    - build-builder-arm64
+  variables:
+    CS_IMAGE: "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}-arm64"
 
 secret_detection:
   stage: test
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
@@ -192,15 +351,64 @@ secret_detection:
 
 kics-iac-sast:
   stage: test
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   needs: []
 
+# ── SBOM (scan built images, produce CycloneDX) ──────────────────────────────
+
+.sbom-native:
+  stage: sbom
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
+  image: $BUILDAH_IMAGE
+  needs:
+    - job: manifest-runtime
+      optional: true
+    - job: manifest-builder
+      optional: true
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]/
+  variables:
+    SYFT_REGISTRY_AUTH_AUTHORITY: "${CI_REGISTRY}"
+    SYFT_REGISTRY_AUTH_USERNAME: "${CI_REGISTRY_USER}"
+    SYFT_REGISTRY_AUTH_PASSWORD: "${CI_REGISTRY_PASSWORD}"
+  before_script:
+    - curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh -s -- -b /usr/local/bin v1.42.3
+  script:
+    - syft --platform "linux/${ARCH}" registry:"${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}" -o cyclonedx-json > "sbom-runtime-${ARCH}.cdx.json"
+    - syft --platform "linux/${ARCH}" registry:"${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}" -o cyclonedx-json > "sbom-builder-${ARCH}.cdx.json"
+  artifacts:
+    paths:
+      - sbom-runtime-${ARCH}.cdx.json
+      - sbom-builder-${ARCH}.cdx.json
+    reports:
+      cyclonedx:
+        - sbom-runtime-${ARCH}.cdx.json
+        - sbom-builder-${ARCH}.cdx.json
+    expire_in: 90 days
+
+sbom-amd64:
+  extends: .sbom-native
+  variables:
+    ARCH: amd64
+
+sbom-arm64:
+  extends: .sbom-native
+  variables:
+    ARCH: arm64
+
 # ── Release (tag-triggered only) ─────────────────────────────────────────────
 
 promote-images:
-  stage: build
+  stage: release
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
   image: $BUILDAH_IMAGE
   rules:
     - if: $CI_COMMIT_TAG =~ /^v[0-9]/
@@ -208,12 +416,20 @@ promote-images:
     - buildah --version
     - buildah login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
   script:
-    - buildah pull "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}"
-    - buildah pull "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}"
-    - buildah tag "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}" "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_TAG}"
-    - buildah tag "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}" "${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}"
-    - buildah push "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_TAG}"
-    - buildah push "${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}"
+    - buildah manifest create "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_TAG}"
+    - buildah manifest add --all "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_TAG}" "docker://${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}"
+    - buildah manifest create "${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}"
+    - buildah manifest add --all "${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}" "docker://${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}"
+    - |
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah manifest push --all --retry 0 "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_TAG}" "docker://${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_TAG}" && break
+      done || exit 1
+    - |
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah manifest push --all --retry 0 "${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}" "docker://${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}" && break
+      done || exit 1
     - |
       IS_STABLE_TAG=false
       IS_PROTECTED_TAG=false
@@ -233,97 +449,144 @@ promote-images:
       fi
 
       if [ "${IS_STABLE_TAG}" = true ] && [ "${IS_PROTECTED_TAG}" = true ] && [ "${ON_DEFAULT_BRANCH}" = true ]; then
-        buildah tag "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_TAG}" "${CI_REGISTRY_IMAGE}/builder:latest"
-        buildah tag "${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}" "${CI_REGISTRY_IMAGE}:latest"
-        buildah push "${CI_REGISTRY_IMAGE}/builder:latest"
-        buildah push "${CI_REGISTRY_IMAGE}:latest"
+        buildah manifest create "${CI_REGISTRY_IMAGE}/builder:latest"
+        buildah manifest add --all "${CI_REGISTRY_IMAGE}/builder:latest" "docker://${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}"
+        for _ in 1 2 3 4 5; do
+          sleep 3
+          buildah manifest push --all --retry 0 "${CI_REGISTRY_IMAGE}/builder:latest" "docker://${CI_REGISTRY_IMAGE}/builder:latest" && break
+        done || exit 1
+
+        buildah manifest create "${CI_REGISTRY_IMAGE}:latest"
+        buildah manifest add --all "${CI_REGISTRY_IMAGE}:latest" "docker://${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}"
+        for _ in 1 2 3 4 5; do
+          sleep 3
+          buildah manifest push --all --retry 0 "${CI_REGISTRY_IMAGE}:latest" "docker://${CI_REGISTRY_IMAGE}:latest" && break
+        done || exit 1
         echo "Promoted stable protected default-branch tag ${CI_COMMIT_TAG} to latest"
       else
         echo "Not updating latest (stable=${IS_STABLE_TAG}, protected=${IS_PROTECTED_TAG}, on_default_branch=${ON_DEFAULT_BRANCH})"
       fi
 
-# ── SBOM (scan built images, produce CycloneDX) ──────────────────────────────
-
-sbom:
-  stage: sbom
+.bundle-runtime-native:
+  stage: release
   image: $BUILDAH_IMAGE
-  needs:
-    - job: build-runtime
-      optional: true
-    - job: build-builder
-      optional: true
-    - job: promote-images
-      optional: true
   rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_COMMIT_TAG =~ /^v[0-9]/
+  before_script:
+    - dnf install -y jq
+    - buildah login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
+    - buildah pull --arch=${ARCH} "${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}"
+    - buildah pull --arch=${ARCH} "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_TAG}"
+  script:
+    - cp "sbom-runtime-${ARCH}.cdx.json" sbom-runtime.cdx.json
+    - scripts/bundle.sh runtime "$CI_COMMIT_TAG" "$ARCH"
+    - |
+      f="rf-fm-demod-${CI_COMMIT_TAG}-${ARCH}.tar.gz"
+      curl --fail-with-body --no-progress-meter \
+        --connect-timeout 30 \
+        --max-time 1800 \
+        --retry 5 \
+        --retry-all-errors \
+        --retry-max-time 600 \
+        --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
+        --upload-file "$f" \
+        "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/rf-fm-demod/${CI_COMMIT_TAG}/${f}"
+      echo "Published ${f}"
+
+      BIN_NAME="${CI_PROJECT_NAME}-${CI_COMMIT_TAG}-el10-${ARCH}"
+      CTR=$(buildah from --arch="${ARCH}" "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_TAG}")
+      buildah run "$CTR" cat /build/build/${CI_PROJECT_NAME} > "${BIN_NAME}"
+      buildah rm "$CTR"
+      chmod +x "${BIN_NAME}"
+
+      curl --fail-with-body --no-progress-meter \
+        --connect-timeout 30 \
+        --max-time 1800 \
+        --retry 5 \
+        --retry-all-errors \
+        --retry-max-time 600 \
+        --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
+        --upload-file "${BIN_NAME}" \
+        "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/${CI_PROJECT_NAME}/${CI_COMMIT_TAG}/${BIN_NAME}"
+      echo "Published standalone binary ${BIN_NAME}"
+
+bundle-runtime-amd64:
+  extends: .bundle-runtime-native
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
+  needs:
+    - audit
+    - sbom-amd64
+    - promote-images
   variables:
-    SYFT_REGISTRY_AUTH_AUTHORITY: "${CI_REGISTRY}"
-    SYFT_REGISTRY_AUTH_USERNAME: "${CI_REGISTRY_USER}"
-    SYFT_REGISTRY_AUTH_PASSWORD: "${CI_REGISTRY_PASSWORD}"
-  before_script:
-    - curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh -s -- -b /usr/local/bin v1.42.3
-  script:
-    - syft registry:"${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}" -o cyclonedx-json > sbom-runtime.cdx.json
-    - syft registry:"${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}" -o cyclonedx-json > sbom-builder.cdx.json
-  artifacts:
-    paths:
-      - sbom-runtime.cdx.json
-      - sbom-builder.cdx.json
-    expire_in: 90 days
+    ARCH: amd64
 
-# ── Release (tag-triggered only) ─────────────────────────────────────────────
-
-bundle-runtime:
-  stage: release
-  image: $BUILDAH_IMAGE
+bundle-runtime-arm64:
+  extends: .bundle-runtime-native
+  tags:
+    - $RUNNER_TAG_LINUX_ARM64_MEDIUM
   needs:
     - audit
-    - sbom
+    - sbom-arm64
     - promote-images
+  variables:
+    ARCH: arm64
+
+.bundle-devkit-native:
+  stage: release
+  image: $BUILDAH_IMAGE
   rules:
     - if: $CI_COMMIT_TAG =~ /^v[0-9]/
   before_script:
     - dnf install -y jq
     - buildah login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
-    - buildah pull "${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}"
+    - buildah pull --arch=${ARCH} "${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}"
+    - buildah pull --arch=${ARCH} "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_TAG}"
   script:
-    - scripts/bundle.sh runtime "$CI_COMMIT_TAG"
+    - cp "sbom-runtime-${ARCH}.cdx.json" sbom-runtime.cdx.json
+    - cp "sbom-builder-${ARCH}.cdx.json" sbom-builder.cdx.json
+    - scripts/bundle.sh devkit "$CI_COMMIT_TAG" "$ARCH"
     - |
-      f="rf-fm-demod-${CI_COMMIT_TAG}.tar.gz"
-      curl --fail-with-body --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
+      f="rf-fm-demod-${CI_COMMIT_TAG}-devkit-${ARCH}.tar.gz"
+      curl --fail-with-body --no-progress-meter \
+        --connect-timeout 30 \
+        --max-time 1800 \
+        --retry 5 \
+        --retry-all-errors \
+        --retry-max-time 600 \
+        --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
         --upload-file "$f" \
         "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/rf-fm-demod/${CI_COMMIT_TAG}/${f}"
       echo "Published ${f}"
 
-bundle-devkit:
-  stage: release
-  image: $BUILDAH_IMAGE
+bundle-devkit-amd64:
+  extends: .bundle-devkit-native
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
   needs:
     - audit
-    - sbom
+    - sbom-amd64
     - promote-images
-  rules:
-    - if: $CI_COMMIT_TAG =~ /^v[0-9]/
-  before_script:
-    - dnf install -y jq
-    - buildah login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
-    - buildah pull "${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}"
-    - buildah pull "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_TAG}"
-  script:
-    - scripts/bundle.sh devkit "$CI_COMMIT_TAG"
-    - |
-      f="rf-fm-demod-${CI_COMMIT_TAG}-devkit.tar.gz"
-      curl --fail-with-body --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
-        --upload-file "$f" \
-        "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/rf-fm-demod/${CI_COMMIT_TAG}/${f}"
-      echo "Published ${f}"
+  variables:
+    ARCH: amd64
+
+bundle-devkit-arm64:
+  extends: .bundle-devkit-native
+  tags:
+    - $RUNNER_TAG_LINUX_ARM64_MEDIUM
+  needs:
+    - audit
+    - sbom-arm64
+    - promote-images
+  variables:
+    ARCH: arm64
 
 release:
   stage: release
-  image: ${CI_IMAGE_PREFIX}registry.gitlab.com/gitlab-org/cli:latest
-  needs: [bundle-runtime, bundle-devkit]
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
+  image: $RELEASE_CLI_IMAGE
+  needs: [bundle-runtime-amd64, bundle-runtime-arm64, bundle-devkit-amd64, bundle-devkit-arm64]
   rules:
     - if: $CI_COMMIT_TAG =~ /^v[0-9]/
   environment:
@@ -336,7 +599,15 @@ release:
     description: "Release $CI_COMMIT_TAG"
     assets:
       links:
-        - name: "rf-fm-demod-${CI_COMMIT_TAG}.tar.gz"
-          url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/rf-fm-demod/${CI_COMMIT_TAG}/rf-fm-demod-${CI_COMMIT_TAG}.tar.gz"
-        - name: "rf-fm-demod-${CI_COMMIT_TAG}-devkit.tar.gz"
-          url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/rf-fm-demod/${CI_COMMIT_TAG}/rf-fm-demod-${CI_COMMIT_TAG}-devkit.tar.gz"
+        - name: "${CI_PROJECT_NAME}-${CI_COMMIT_TAG}-el10-amd64"
+          url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/${CI_PROJECT_NAME}/${CI_COMMIT_TAG}/${CI_PROJECT_NAME}-${CI_COMMIT_TAG}-el10-amd64"
+        - name: "${CI_PROJECT_NAME}-${CI_COMMIT_TAG}-el10-arm64"
+          url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/${CI_PROJECT_NAME}/${CI_COMMIT_TAG}/${CI_PROJECT_NAME}-${CI_COMMIT_TAG}-el10-arm64"
+        - name: "rf-fm-demod-${CI_COMMIT_TAG}-amd64.tar.gz"
+          url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/rf-fm-demod/${CI_COMMIT_TAG}/rf-fm-demod-${CI_COMMIT_TAG}-amd64.tar.gz"
+        - name: "rf-fm-demod-${CI_COMMIT_TAG}-arm64.tar.gz"
+          url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/rf-fm-demod/${CI_COMMIT_TAG}/rf-fm-demod-${CI_COMMIT_TAG}-arm64.tar.gz"
+        - name: "rf-fm-demod-${CI_COMMIT_TAG}-devkit-amd64.tar.gz"
+          url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/rf-fm-demod/${CI_COMMIT_TAG}/rf-fm-demod-${CI_COMMIT_TAG}-devkit-amd64.tar.gz"
+        - name: "rf-fm-demod-${CI_COMMIT_TAG}-devkit-arm64.tar.gz"
+          url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/rf-fm-demod/${CI_COMMIT_TAG}/rf-fm-demod-${CI_COMMIT_TAG}-devkit-arm64.tar.gz"
