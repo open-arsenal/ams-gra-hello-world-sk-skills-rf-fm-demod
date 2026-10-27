@@ -47,12 +47,14 @@ using rf_fm_demod::runtime::load_rf_mel_registry_entry;
 using rf_fm_demod::runtime::mel_complex_to_float;
 using rf_fm_demod::runtime::parse_config_path;
 using rf_fm_demod::runtime::publish_detection_if_allowed;
+using rf_fm_demod::runtime::publish_periodic_service_status;
 using rf_fm_demod::runtime::RateLimiter;
 using rf_fm_demod::runtime::RfMelCommandRejected;
 using rf_fm_demod::runtime::RfMelControlPathError;
 using rf_fm_demod::runtime::RfMelFatalStartupError;
 using rf_fm_demod::runtime::RfMelLibrary;
 using rf_fm_demod::runtime::RfMelRegistryEntry;
+using rf_fm_demod::runtime::RuntimeFailure;
 using rf_fm_demod::runtime::RxEndpointQueueBinding;
 using rf_fm_demod::runtime::service_status_state;
 using rf_fm_demod::runtime::should_publish_detection;
@@ -228,7 +230,9 @@ public:
     published_reports.push_back(signal_report);
   }
 
-  void publish_service_status(const nlohmann::json &) override {}
+  void publish_service_status(const nlohmann::json &status) override {
+    published_statuses.push_back(status);
+  }
 
   [[nodiscard]] std::optional<nlohmann::json>
   latest_position_report() const override {
@@ -238,6 +242,7 @@ public:
   void close() override {}
 
   std::vector<nlohmann::json> published_reports;
+  std::vector<nlohmann::json> published_statuses;
 
 private:
   std::optional<nlohmann::json> position_report_;
@@ -267,6 +272,14 @@ public:
                          ams::iface::rfmel::JobDataPointer, std::size_t)> &cb)
       override {
     callback_ = cb;
+  }
+
+  void emit_data(std::shared_ptr<ams::iface::rfmel::ProductRxMetadata> metadata,
+                 ams::iface::rfmel::JobDataPointer data_ptr,
+                 const std::size_t count) {
+    if (callback_) {
+      callback_(std::move(metadata), data_ptr, count);
+    }
   }
 
 private:
@@ -1042,6 +1055,25 @@ TEST(RateLimiterTest, AllowsFirstEventAndRateLimitsSubsequentEvents) {
 TEST(ServiceStatusTest, ReportsInitializingUntilRuntimeIsReady) {
   EXPECT_EQ(service_status_state(false), "INITIALIZING");
   EXPECT_EQ(service_status_state(true), "NORMAL");
+  EXPECT_EQ(service_status_state(true, true), "DEGRADED");
+  EXPECT_EQ(service_status_state(false, true), "DEGRADED");
+}
+
+TEST(ServiceStatusTest, CeasesNormalStatusPublicationOnWorkerFailure) {
+  auto c2_client = std::make_shared<FakeC2Client>(std::nullopt);
+  auto config = valid_app_config();
+  config.service_status_rate_hz = 100.0;
+  auto runtime_ready = std::make_shared<std::atomic_bool>(true);
+  RuntimeFailure failure;
+  failure.record(
+      std::make_exception_ptr(std::runtime_error("simulated worker failure")));
+
+  std::jthread status_thread(publish_periodic_service_status, c2_client, config,
+                             runtime_ready, std::chrono::steady_clock::now(),
+                             std::ref(failure));
+  status_thread.join();
+
+  EXPECT_TRUE(c2_client->published_statuses.empty());
 }
 
 TEST(DetectionPublishingTest, RequiresEnergyDetectionAndAllowedRateWindow) {
@@ -1091,6 +1123,45 @@ TEST(DetectionPublishingTest,
   EXPECT_EQ(
       signal.at("CollectorKinematics").at(0).at("Timestamp").get<std::string>(),
       "2026-01-01T00:00:00Z");
+}
+
+TEST(DetectionPublishingTest,
+     GeneratesMonotonicallyIncreasingIdentifiersAcrossRetryAttempts) {
+  const auto config = valid_app_config();
+  FakeC2Client c2_client{nlohmann::json::parse(kPositionReport)};
+  const auto start = std::chrono::steady_clock::time_point{};
+  const std::vector<float> loud{1.0F, -1.0F};
+
+  std::uint64_t report_count = 0;
+
+  RateLimiter limiter_attempt1{config.report_rate_limit_hz};
+  ASSERT_TRUE(publish_detection_if_allowed(loud, config, limiter_attempt1,
+                                           start, "2026-01-01T00:00:01Z",
+                                           c2_client, report_count));
+
+  // Simulating subsequent attempt following retry loop
+  RateLimiter limiter_attempt2{config.report_rate_limit_hz};
+  ASSERT_TRUE(publish_detection_if_allowed(
+      loud, config, limiter_attempt2, start + std::chrono::seconds{1},
+      "2026-01-01T00:00:02Z", c2_client, report_count));
+
+  ASSERT_EQ(c2_client.published_reports.size(), 2U);
+  const auto &id1 = c2_client.published_reports[0]
+                        .at("SignalReport")
+                        .at("MessageData")
+                        .at("SignalReportID")
+                        .at("UUID")
+                        .get<std::string>();
+  const auto &id2 = c2_client.published_reports[1]
+                        .at("SignalReport")
+                        .at("MessageData")
+                        .at("SignalReportID")
+                        .at("UUID")
+                        .get<std::string>();
+
+  EXPECT_NE(id1, id2);
+  EXPECT_EQ(id1, uuid_v5_string(config.service_uuid, "SignalReport.1"));
+  EXPECT_EQ(id2, uuid_v5_string(config.service_uuid, "SignalReport.2"));
 }
 
 TEST(AudioConversionTest, StatefulDecimatorCarriesTailAcrossBlocks) {
@@ -1214,6 +1285,20 @@ TEST(RxEndpointQueueBindingTest, KeepsQueueAliveDuringEndpointDestruction) {
   }
 
   EXPECT_TRUE(state->callback_invoked);
+}
+
+TEST(RxEndpointQueueBindingTest,
+     SafelyCeasesCallbacksWhenEndpointOutlivesBinding) {
+  auto endpoint = std::make_shared<TestProductRxEndpoint>();
+  {
+    RxEndpointQueueBinding binding{endpoint, 5U};
+  }
+
+  std::vector<ams::iface::rfmel::MELComplex<int16_t>> data(1);
+  ams::iface::rfmel::JobDataPointer data_ptr = data.data();
+  EXPECT_NO_THROW(endpoint->emit_data(
+      std::make_shared<ams::iface::rfmel::ProductRxMetadata>(), data_ptr,
+      data.size()));
 }
 
 TEST(CreateRxCallbackTest, EnqueuesExpectedTypeAndMetadata) {

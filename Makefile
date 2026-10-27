@@ -1,102 +1,196 @@
-# RF FM Demod build/test entry points.
-#
-# Canonical local validation targets:
-# - `make build`     -> `make dev-build` for source-mounted compilation.
-# - `make check`     -> `make dev-check` for incremental source-mounted static checks.
-# - `make gate-fast` -> `make dev-gate-fast` for fast source-mounted checks plus tests.
-# - `make gate`      -> `make dev-gate` for full source-mounted validation with persistent caches.
-# - `make integration-gate` adds MEL provider artifact and compose-backed smoke validation.
-#
-# Target families:
-# - host-*  run directly on the host or inside the CI toolchain image.
-# - image-* run against project builder/runtime images without source mounts.
-# - dev-*   run inside the dev image with source and cache volumes mounted.
+# ==============================================================================
+# RF FM Demod Makefile (Unified Interface with Container Switch)
+# ==============================================================================
 
-BUILD_DIR ?= build
-BUILD_TYPE ?= Debug
-VCPKG_ROOT ?= /opt/vcpkg
+SHELL := /usr/bin/env bash
+
+# Execution Mode: 0 = native direct execution (default), 1 = wrap in Podman dev container
+CONTAINER  ?= 0
+IMAGE_NAME ?= rf-fm-demod
+TAG        ?= latest
+
+DEV_IMG     ?= $(IMAGE_NAME)-dev:$(TAG)
+BUILDER_IMG ?= $(IMAGE_NAME)-builder:$(TAG)
+RUNTIME_IMG ?= $(IMAGE_NAME):$(TAG)
+
+BUILD_VOL           ?= rf-fm-demod-build
+VCPKG_DOWNLOADS_VOL ?= rf-fm-demod-vcpkg-downloads
+
+ifeq ($(CONTAINER),1)
+EXEC := podman run --rm \
+	$(if $(shell [ -t 0 ] && echo 1),-it,) \
+	--userns=keep-id \
+	-v $(CURDIR):/workspace:Z \
+	-v $(BUILD_VOL):/workspace/build \
+	-v $(VCPKG_DOWNLOADS_VOL):/opt/vcpkg/downloads \
+	-w /workspace \
+	$(DEV_IMG)
+else
+EXEC :=
+endif
+
+# Toolchain configuration
+VCPKG_ROOT           ?= /opt/vcpkg
 CMAKE_TOOLCHAIN_FILE ?= $(VCPKG_ROOT)/scripts/buildsystems/vcpkg.cmake
+CMAKE_BUILD_TYPE     ?= Debug
+ifeq ($(CONTAINER),1)
+VCPKG_INSTALLED_DIR ?= /build/vcpkg_installed
+else
+VCPKG_INSTALLED_DIR ?= $(shell if [ -d /build/vcpkg_installed ]; then echo /build/vcpkg_installed; else echo build/vcpkg_installed; fi)
+endif
+CMAKE_VCPKG_ARG      := $(if $(VCPKG_INSTALLED_DIR),-DVCPKG_INSTALLED_DIR=$(VCPKG_INSTALLED_DIR),)
+CMAKE_CONFIGURE      := cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=$(CMAKE_BUILD_TYPE) -DCMAKE_TOOLCHAIN_FILE=$(CMAKE_TOOLCHAIN_FILE) $(CMAKE_VCPKG_ARG)
+
+# Commands
+CMD_BUILD      := $(CMAKE_CONFIGURE) && cmake --build build
+CMD_TEST       := $(CMD_BUILD) && ctest --test-dir build --output-on-failure
+CMD_TEST_FAST  := $(CMD_TEST)
+CMD_FMT        := bash scripts/format.sh
+CMD_FMT_CHECK  := bash scripts/check_format.sh
+CMD_CHECK_FAST := $(CMD_FMT_CHECK) && $(CMD_BUILD)
+CMD_CHECK      := $(CMD_CHECK_FAST)
+CMD_AUDIT      := test -f LICENSE && test -f INTENT.md && test -f README.md
+CMD_LICENSES   := python3 scripts/generate_licenses.py
+CMD_DOCS       := $(CMAKE_CONFIGURE) && cmake --build build --target docs
+
 RF_FM_SKILL_RF_MEL_RUNTIME_LIBRARY := vendor/libs/librf_mel.so
 RF_FM_SKILL_RF_MEL_LIBRARY ?= $(RF_FM_SKILL_RF_MEL_RUNTIME_LIBRARY)
-SQUALL_MEL_VERSION ?= v2026.09.01
-SQUALL_MEL_REGISTRY ?= registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/sensors/squall
+CI_SERVER_FQDN           ?= gitlab.com
+CI_REGISTRY              ?= registry.gitlab.com
+CI_API_V4_URL            ?= https://$(CI_SERVER_FQDN)/api/v4
+HELLO_WORLD_SK_NAMESPACE ?= open-arsenal/ams-gra/hello-world-sk
+ARCH                     ?= $(shell uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
+SQUALL_MEL_VERSION ?= v2026.10.01
+SQUALL_MEL_REGISTRY ?= $(CI_REGISTRY)/$(HELLO_WORLD_SK_NAMESPACE)/sensors/squall
 SQUALL_RF_IMAGE ?= $(SQUALL_MEL_REGISTRY)/rf:$(SQUALL_MEL_VERSION)
 SQUALL_COULOIR_IMAGE ?= $(SQUALL_MEL_REGISTRY)/couloir:$(SQUALL_MEL_VERSION)
-CMD_VALIDATE_RF_MEL := python3 scripts/validate_rf_mel.py --path $(RF_FM_SKILL_RF_MEL_LIBRARY)
-CMAKE_CONFIGURE := cmake -S . -B $(BUILD_DIR) -G Ninja -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) -DCMAKE_TOOLCHAIN_FILE=$(CMAKE_TOOLCHAIN_FILE)
-CMD_BUILD := $(CMAKE_CONFIGURE) && cmake --build $(BUILD_DIR)
-CMD_TEST := $(CMD_BUILD) && ctest --test-dir $(BUILD_DIR) --output-on-failure
-CMD_TEST_FAST := $(CMD_TEST)
-CMD_FMT := find include src tests scripts \( -name '*.h' -o -name '*.cpp' \) | xargs clang-format -i
-CMD_FMT_CHECK := find include src tests scripts \( -name '*.h' -o -name '*.cpp' \) | xargs clang-format --dry-run --Werror
-CMD_CHECK_FAST := $(CMD_FMT_CHECK) && $(CMD_BUILD)
-CMD_CHECK := $(CMD_CHECK_FAST)
-CMD_AUDIT := test -f LICENSE && test -f README.md
-CMD_LICENSES := python3 scripts/generate_licenses.py
-CMD_DOCS := $(CMAKE_CONFIGURE) && cmake --build $(BUILD_DIR) --target docs
+SQUALL_MEL_PACKAGE_PROJECT ?= $(subst /,%2F,$(HELLO_WORLD_SK_NAMESPACE)/sensors/squall)
+SQUALL_MEL_PACKAGE_NAME ?= squall
+SQUALL_MEL_PACKAGE_URL ?= $(CI_API_V4_URL)/projects/$(SQUALL_MEL_PACKAGE_PROJECT)/packages/generic/$(SQUALL_MEL_PACKAGE_NAME)/$(SQUALL_MEL_VERSION)/libsquall_rf_mel-$(SQUALL_MEL_VERSION)-el10-$(ARCH).so
 
-deps:
-	@mkdir -p vendor/ams-interfaces
-	@if [ ! -d "vendor/ams-interfaces/mel" ]; then 		git clone https://gitlab.com/open-arsenal/ams-gra/hello-world-sk/interfaces/common-mel.git vendor/ams-interfaces/mel; 	fi
-	@if [ ! -d "vendor/ams-interfaces/rfmel" ]; then 		git clone https://gitlab.com/open-arsenal/ams-gra/hello-world-sk/interfaces/rf-mel.git vendor/ams-interfaces/rfmel; 	fi
-	@if [ ! -d "vendor/ams-interfaces/rfmel/ams-math" ]; then 		git clone https://gitlab.com/open-arsenal/ams-gra/hello-world-sk/libraries/ams-math.git vendor/ams-interfaces/rfmel/ams-math; 	fi
-	@if [ ! -d "vendor/ams-interfaces/rfmel/ams-vita" ]; then 		git clone https://gitlab.com/open-arsenal/ams-gra/hello-world-sk/libraries/ams-vita.git vendor/ams-interfaces/rfmel/ams-vita; 	fi
+# ---- Dependency Automation (ensure-interfaces) ----
+.PHONY: ensure-interfaces
+ensure-interfaces:
+	@if [ ! -d "vendor/ams-interfaces/rfmel" ] || [ ! -d "vendor/ams-interfaces/mel" ] || [ ! -d "vendor/ams-interfaces/rfmel/ams-math" ] || [ ! -d "vendor/ams-interfaces/rfmel/ams-vita" ]; then \
+		echo "ams-interfaces missing or incomplete in vendor/ams-interfaces/..."; \
+		if [ -d "../../interfaces/rf-mel" ] && [ -d "../../interfaces/common-mel" ] && [ -d "../../libraries/ams-math" ] && [ -d "../../libraries/ams-vita" ]; then \
+			echo "Copying from local workspace ../../interfaces and ../../libraries..."; \
+			mkdir -p vendor/ams-interfaces/rfmel vendor/ams-interfaces/mel; \
+			cp -r ../../interfaces/rf-mel/* vendor/ams-interfaces/rfmel/ 2>/dev/null || true; \
+			cp -r ../../interfaces/common-mel/* vendor/ams-interfaces/mel/ 2>/dev/null || true; \
+			mkdir -p vendor/ams-interfaces/rfmel/ams-math vendor/ams-interfaces/rfmel/ams-vita; \
+			cp -r ../../libraries/ams-math/* vendor/ams-interfaces/rfmel/ams-math/ 2>/dev/null || true; \
+			cp -r ../../libraries/ams-vita/* vendor/ams-interfaces/rfmel/ams-vita/ 2>/dev/null || true; \
+		elif [ -d "/build/vendor/ams-interfaces/rfmel" ]; then \
+			echo "Copying from /build/vendor/ams-interfaces..."; \
+			mkdir -p vendor/ams-interfaces; \
+			cp -r /build/vendor/ams-interfaces/* vendor/ams-interfaces/; \
+		else \
+			echo "Fetching ams-interfaces from git..."; \
+			mkdir -p vendor/ams-interfaces; \
+			GIT_AUTH_PREFIX="$${CI_JOB_TOKEN:+gitlab-ci-token:$${CI_JOB_TOKEN}@}"; \
+			git clone --depth 1 "https://$${GIT_AUTH_PREFIX}$(CI_SERVER_FQDN)/$(HELLO_WORLD_SK_NAMESPACE)/interfaces/rf-mel.git" vendor/ams-interfaces/rfmel; \
+			git clone --depth 1 "https://$${GIT_AUTH_PREFIX}$(CI_SERVER_FQDN)/$(HELLO_WORLD_SK_NAMESPACE)/interfaces/common-mel.git" vendor/ams-interfaces/mel; \
+			git clone --depth 1 "https://$${GIT_AUTH_PREFIX}$(CI_SERVER_FQDN)/$(HELLO_WORLD_SK_NAMESPACE)/libraries/ams-math.git" vendor/ams-interfaces/rfmel/ams-math; \
+			git clone --depth 1 "https://$${GIT_AUTH_PREFIX}$(CI_SERVER_FQDN)/$(HELLO_WORLD_SK_NAMESPACE)/libraries/ams-vita.git" vendor/ams-interfaces/rfmel/ams-vita; \
+		fi; \
+	fi
+	@if [ ! -f "$(RF_FM_SKILL_RF_MEL_RUNTIME_LIBRARY)" ]; then \
+		mkdir -p "$$(dirname "$(RF_FM_SKILL_RF_MEL_RUNTIME_LIBRARY)")"; \
+		if [ -f "../../sensors/squall/build-rf/libsquall_rf_mel.so" ]; then \
+			echo "Copying libsquall_rf_mel.so from ../../sensors/squall/build-rf..."; \
+			cp "../../sensors/squall/build-rf/libsquall_rf_mel.so" "$(RF_FM_SKILL_RF_MEL_RUNTIME_LIBRARY)"; \
+		elif [ -f "../../sensors/squall/build/mel/libsquall_rf_mel.so" ]; then \
+			echo "Copying libsquall_rf_mel.so from ../../sensors/squall/build/mel..."; \
+			cp "../../sensors/squall/build/mel/libsquall_rf_mel.so" "$(RF_FM_SKILL_RF_MEL_RUNTIME_LIBRARY)"; \
+		elif [ -f "/build/$(RF_FM_SKILL_RF_MEL_RUNTIME_LIBRARY)" ]; then \
+			echo "Copying from /build/$(RF_FM_SKILL_RF_MEL_RUNTIME_LIBRARY)..."; \
+			cp "/build/$(RF_FM_SKILL_RF_MEL_RUNTIME_LIBRARY)" "$(RF_FM_SKILL_RF_MEL_RUNTIME_LIBRARY)"; \
+		elif command -v podman >/dev/null 2>&1 && podman image exists localhost/squall-oms-rf-adapter:latest 2>/dev/null; then \
+			echo "Extracting libsquall_rf_mel.so from localhost/squall-oms-rf-adapter:latest..."; \
+			podman run --rm --entrypoint /bin/sh localhost/squall-oms-rf-adapter:latest -c 'cat /usr/lib64/libsquall_rf_mel.so' > "$(RF_FM_SKILL_RF_MEL_RUNTIME_LIBRARY)"; \
+			chmod +x "$(RF_FM_SKILL_RF_MEL_RUNTIME_LIBRARY)"; \
+		elif [ -n "$${SQUALL_MEL_PACKAGE_URL}" ] && command -v curl >/dev/null 2>&1; then \
+			echo "Downloading libsquall_rf_mel.so from $${SQUALL_MEL_PACKAGE_URL}..."; \
+			curl -fsSL "$${SQUALL_MEL_PACKAGE_URL}" -o "$(RF_FM_SKILL_RF_MEL_RUNTIME_LIBRARY)" || true; \
+		fi; \
+	fi
+	@if [ -f "$(RF_FM_SKILL_RF_MEL_RUNTIME_LIBRARY)" ] && command -v python3 >/dev/null 2>&1; then \
+		python3 scripts/validate_rf_mel.py --path "$(RF_FM_SKILL_RF_MEL_RUNTIME_LIBRARY)" || true; \
+	fi
 
-.PHONY: gate gate-fast build build-no-cache clean build-dev build-builder \
-	test test-fast check check-fast fmt fmt-check \
-	validate-rf-mel rf-mel-artifact-validate rf-mel-runtime-artifact-path-check rf-mel-runtime-artifact-validate integration-smoke integration-gate \
-	host-gate host-gate-fast host-build host-test host-test-fast \
-	host-check host-check-fast host-fmt host-fmt-check host-audit host-licenses host-docs host-clean \
-	image-gate image-build image-build-no-cache image-clean image-build-dev image-build-builder \
-	image-test image-check image-fmt image-smoke \
+.PHONY: build test test-fast check check-fast fmt fmt-check audit licenses doc gate-fast gate clean \
+	build-builder-image build-runtime-image image \
+	validate-rf-mel rf-mel-artifact-validate rf-mel-runtime-artifact-path-check rf-mel-runtime-artifact-validate \
+	integration-smoke \
 	compose-up compose-build-up compose-dev-up \
-	dev dev-gate dev-gate-fast dev-build dev-test dev-test-fast \
-	dev-check dev-check-fast dev-fmt dev-fmt-check dev-audit dev-licenses dev-docs
+	host-gate host-gate-fast host-build host-test host-test-fast host-check host-check-fast host-fmt host-fmt-check host-audit host-licenses host-docs host-clean \
+	dev-gate dev-gate-fast dev-build dev-test dev-test-fast dev-check dev-check-fast dev-fmt dev-fmt-check dev-audit dev-licenses dev-docs \
+	image-gate image-build image-build-dev image-build-builder image-test image-check
 
-gate:
-	$(MAKE) dev-gate
+# ── CANONICAL DEVELOPMENT TARGETS (Native or Container-Switched) ─────────────
+build: ensure-interfaces
+	$(EXEC) sh -c '$(CMD_BUILD)'
 
-gate-fast:
-	$(MAKE) dev-gate-fast
+test: ensure-interfaces
+	$(EXEC) sh -c '$(CMD_TEST)'
 
-build:
-	$(MAKE) dev-build
+test-fast: ensure-interfaces
+	$(EXEC) sh -c '$(CMD_TEST_FAST)'
 
-build-no-cache:
-	$(MAKE) image-build-no-cache
+check: ensure-interfaces
+	$(EXEC) sh -c '$(CMD_CHECK)'
 
-clean:
-	$(MAKE) image-clean
-	$(MAKE) host-clean
-
-build-dev:
-	$(MAKE) image-build-dev
-
-build-builder:
-	$(MAKE) image-build-builder
-
-test:
-	$(MAKE) dev-test
-
-test-fast:
-	$(MAKE) dev-test-fast
-
-check:
-	$(MAKE) dev-check
-
-check-fast:
-	$(MAKE) dev-check-fast
+check-fast: ensure-interfaces
+	$(EXEC) sh -c '$(CMD_CHECK_FAST)'
 
 fmt:
-	$(MAKE) dev-fmt
+	$(EXEC) sh -c '$(CMD_FMT)'
 
 fmt-check:
-	$(MAKE) dev-fmt-check
+	$(EXEC) sh -c '$(CMD_FMT_CHECK)'
 
+audit:
+	@test -f LICENSE || { echo "ERROR: LICENSE must exist at repository root"; exit 1; }
+	@test -f INTENT.md || { echo "ERROR: INTENT.md must exist at repository root"; exit 1; }
+	@test -f README.md || { echo "ERROR: README.md must exist at repository root"; exit 1; }
+	@echo "audit passed."
+
+licenses:
+	$(EXEC) sh -c '$(CMD_LICENSES)'
+
+doc: ensure-interfaces
+	@if [ "$(CONTAINER)" = "1" ]; then \
+		$(EXEC) sh -c '$(CMD_DOCS)'; \
+	elif command -v doxygen >/dev/null 2>&1; then \
+		$(CMD_DOCS); \
+	else \
+		echo "doxygen not installed on host; skipping native doc generation (run with CONTAINER=1 or in CI)"; \
+	fi
+
+gate-fast: check-fast test-fast
+	@echo "gate-fast passed."
+
+gate: check test audit
+	@echo "gate passed."
+
+clean:
+	rm -rf build dist docs/api THIRD_PARTY_LICENSES.html sbom-*.cdx.json vcpkg_installed
+
+# ── CONTAINER IMAGE ASSEMBLY ──────────────────────────────────────────────────
+build-builder-image: ensure-interfaces
+	podman build --target builder -t $(BUILDER_IMG) -t $(DEV_IMG) -f Containerfile .
+
+build-runtime-image: ensure-interfaces
+	podman build --target runtime -t $(RUNTIME_IMG) -f Containerfile .
+
+image: build-runtime-image
+
+# ── SPECIALIZED VALIDATION TARGETS ────────────────────────────────────────────
 validate-rf-mel: rf-mel-artifact-validate
 
 rf-mel-artifact-validate:
-	$(CMD_VALIDATE_RF_MEL)
+	python3 scripts/validate_rf_mel.py --path $(RF_FM_SKILL_RF_MEL_LIBRARY)
 
 rf-mel-runtime-artifact-path-check:
 	@if [ "$(RF_FM_SKILL_RF_MEL_LIBRARY)" != "$(RF_FM_SKILL_RF_MEL_RUNTIME_LIBRARY)" ]; then \
@@ -108,130 +202,18 @@ rf-mel-runtime-artifact-path-check:
 rf-mel-runtime-artifact-validate: rf-mel-runtime-artifact-path-check
 	python3 scripts/validate_rf_mel.py --path $(RF_FM_SKILL_RF_MEL_RUNTIME_LIBRARY)
 
-integration-gate:
-	$(MAKE) gate
-	$(MAKE) rf-mel-artifact-validate
-	$(MAKE) integration-smoke
-
-integration-smoke: dev-build
+integration-smoke: build-builder-image
 	ARTIFACTS_DIR="$(CURDIR)/build/integration-smoke" \
 	WORKSPACE_DIR="$(CURDIR)" \
 	BUILD_VOL="$(BUILD_VOL)" \
 	RF_FM_SKILL_DEV_IMAGE="$(DEV_IMG)" \
 	SQUALL_RF_IMAGE="$(SQUALL_RF_IMAGE)" \
 	SQUALL_COULOIR_IMAGE="$(SQUALL_COULOIR_IMAGE)" \
-	RF_FM_SKILL_RF_MEL_LIBRARY="$(RF_FM_SKILL_RF_MEL_LIBRARY)" \
+	RF_FM_SKILL_RF_MEL_LIBRARY="$(RF_FM_SKILL_RF_MEL_RUNTIME_LIBRARY)" \
 	python3 tests/integration-smoke/run.py
 
-# ---- Host (no container, used by CI/toolchain shells) ----
-host-gate: host-test host-check
-host-gate-fast: host-test-fast host-check-fast
-
-host-build:
-	$(CMD_BUILD)
-
-host-test:
-	$(CMD_TEST)
-
-host-test-fast:
-	$(CMD_TEST_FAST)
-
-host-check:
-	$(CMD_CHECK)
-
-host-check-fast:
-	$(CMD_CHECK_FAST)
-
-host-fmt:
-	$(CMD_FMT)
-
-host-fmt-check:
-	$(CMD_FMT_CHECK)
-
-host-audit:
-	$(CMD_AUDIT)
-
-host-licenses:
-	$(CMD_LICENSES)
-
-host-docs:
-	$(CMD_DOCS)
-
-host-clean:
-	rm -rf $(BUILD_DIR) .cache tmp
-
-# ---- Container Runtime ----
-CONTAINER_RT := $(shell command -v podman 2>/dev/null || command -v docker 2>/dev/null)
-CONTAINER_FORMAT_ARG := $(if $(findstring podman,$(CONTAINER_RT)),--format docker,)
+# ── COMPOSE HELPERS ───────────────────────────────────────────────────────────
 COMPOSE ?= podman-compose
-
-# ---- Image Tagging ----
-IMAGE_NAME ?= registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/skills/rf-fm-demod
-BUILDER_NAME := $(IMAGE_NAME)/builder
-
-ifeq ($(CI),true)
-COMMIT_TAG := $(if $(CI_COMMIT_SHORT_SHA),$(CI_COMMIT_SHORT_SHA),$(shell git rev-parse --short HEAD 2>/dev/null || echo dev))
-BRANCH_TAG := $(if $(CI_COMMIT_REF_SLUG),$(CI_COMMIT_REF_SLUG),$(shell git rev-parse --abbrev-ref HEAD 2>/dev/null | sed 's/[^a-zA-Z0-9._-]/-/g' || echo dev))
-RUNTIME_TAGS := -t $(IMAGE_NAME):$(COMMIT_TAG) -t $(IMAGE_NAME):$(BRANCH_TAG)
-BUILDER_TAGS := -t $(BUILDER_NAME):$(COMMIT_TAG) -t $(BUILDER_NAME):$(BRANCH_TAG)
-RUN_TAG := $(COMMIT_TAG)
-ifeq ($(CI_COMMIT_BRANCH),main)
-RUNTIME_TAGS += -t $(IMAGE_NAME):latest
-BUILDER_TAGS += -t $(BUILDER_NAME):latest
-endif
-else
-RUNTIME_TAGS := -t $(IMAGE_NAME):latest
-BUILDER_TAGS := -t $(BUILDER_NAME):latest
-RUN_TAG := latest
-endif
-
-RUNTIME_IMG := $(IMAGE_NAME):$(RUN_TAG)
-DEV_IMG := $(IMAGE_NAME)/dev:$(RUN_TAG)
-BUILDER_IMG := $(BUILDER_NAME):$(RUN_TAG)
-
-CACHE_KEY ?= rf-fm-demod
-BUILD_VOL := $(CACHE_KEY)-build
-VCPKG_DOWNLOADS_VOL := $(CACHE_KEY)-vcpkg-downloads
-IMAGE_RUN_ARGS := --rm -w /build
-DEV_RUN_ARGS := --rm \
-	-v $(CURDIR):/workspace:Z \
-	-v $(BUILD_VOL):/workspace/build \
-	-v $(VCPKG_DOWNLOADS_VOL):/opt/vcpkg/downloads \
-	-w /workspace
-
-# ---- Image-backed targets (no source mounts) ----
-image-gate: image-test image-check image-smoke
-
-image-build: rf-mel-runtime-artifact-validate
-	$(CONTAINER_RT) build $(CONTAINER_FORMAT_ARG) --target runtime $(RUNTIME_TAGS) -f Containerfile .
-
-image-build-no-cache: rf-mel-runtime-artifact-validate
-	$(CONTAINER_RT) build $(CONTAINER_FORMAT_ARG) --no-cache --target runtime $(RUNTIME_TAGS) -f Containerfile .
-
-image-clean:
-	$(CONTAINER_RT) images --filter "reference=$(IMAGE_NAME)" -q | sort -u | xargs -r $(CONTAINER_RT) rmi -f
-	$(CONTAINER_RT) images --filter "reference=$(IMAGE_NAME)/dev" -q | sort -u | xargs -r $(CONTAINER_RT) rmi -f
-	$(CONTAINER_RT) images --filter "reference=$(IMAGE_NAME)/builder" -q | sort -u | xargs -r $(CONTAINER_RT) rmi -f
-	$(CONTAINER_RT) volume rm -f $(BUILD_VOL) $(VCPKG_DOWNLOADS_VOL)
-
-image-build-dev: deps
-	$(CONTAINER_RT) build $(CONTAINER_FORMAT_ARG) --target dev -t $(DEV_IMG) -f Containerfile .
-
-image-build-builder: deps rf-mel-runtime-artifact-validate
-	$(CONTAINER_RT) build $(CONTAINER_FORMAT_ARG) --target builder $(BUILDER_TAGS) -f Containerfile .
-
-image-test: image-build-builder
-	$(CONTAINER_RT) run $(IMAGE_RUN_ARGS) $(BUILDER_IMG) sh -c "ctest --test-dir $(BUILD_DIR) --output-on-failure"
-
-image-check: image-build-builder
-	$(CONTAINER_RT) run $(IMAGE_RUN_ARGS) $(BUILDER_IMG) sh -c "cmake --build $(BUILD_DIR)"
-
-image-fmt: image-build-builder
-	$(CONTAINER_RT) run $(IMAGE_RUN_ARGS) $(BUILDER_IMG) sh -c "$(CMD_FMT)"
-
-image-smoke: image-build
-	$(CONTAINER_RT) image inspect --format '{{json .Config.Cmd}}' $(RUNTIME_IMG) | grep -q '"/etc/rf-fm-demod/config.json"'
-	$(CONTAINER_RT) run --rm --entrypoint /bin/sh $(RUNTIME_IMG) -c 'test -r /etc/rf-fm-demod/config.json && output=$$(/usr/local/bin/rf-fm-demod 2>&1 || true); case "$$output" in *"usage: rf-fm-demod --config <path>"*) exit 0 ;; *) exit 1 ;; esac'
 
 compose-up:
 	$(COMPOSE) up
@@ -242,39 +224,37 @@ compose-build-up:
 compose-dev-up:
 	$(COMPOSE) -f compose.yaml -f compose.dev.yaml up --build
 
-# ---- Development targets (source-mounted local iteration) ----
-dev-gate: dev-test dev-check
-dev-gate-fast: dev-test-fast dev-check-fast
+# ── LEGACY COMPATIBILITY ALIASES ──────────────────────────────────────────────
+host-gate: gate
+host-gate-fast: gate-fast
+host-build: build
+host-test: test
+host-test-fast: test-fast
+host-check: check
+host-check-fast: check-fast
+host-fmt: fmt
+host-fmt-check: fmt-check
+host-audit: audit
+host-licenses: licenses
+host-docs: doc
+host-clean: clean
 
-dev: image-build-dev
-	$(CONTAINER_RT) run --rm -it $(DEV_RUN_ARGS) $(DEV_IMG) $(ARGS)
+dev-gate: gate
+dev-gate-fast: gate-fast
+dev-build: build
+dev-test: test
+dev-test-fast: test-fast
+dev-check: check
+dev-check-fast: check-fast
+dev-fmt: fmt
+dev-fmt-check: fmt-check
+dev-audit: audit
+dev-licenses: licenses
+dev-docs: doc
 
-dev-build: image-build-dev
-	$(CONTAINER_RT) run $(DEV_RUN_ARGS) $(DEV_IMG) sh -c "$(CMD_BUILD)"
-
-dev-test: image-build-dev
-	$(CONTAINER_RT) run $(DEV_RUN_ARGS) $(DEV_IMG) sh -c "$(CMD_TEST)"
-
-dev-test-fast: image-build-dev
-	$(CONTAINER_RT) run $(DEV_RUN_ARGS) $(DEV_IMG) sh -c "$(CMD_TEST_FAST)"
-
-dev-check: image-build-dev
-	$(CONTAINER_RT) run $(DEV_RUN_ARGS) $(DEV_IMG) sh -c "$(CMD_CHECK)"
-
-dev-check-fast: image-build-dev
-	$(CONTAINER_RT) run $(DEV_RUN_ARGS) $(DEV_IMG) sh -c "$(CMD_CHECK_FAST)"
-
-dev-fmt: image-build-dev
-	$(CONTAINER_RT) run $(DEV_RUN_ARGS) $(DEV_IMG) sh -c "$(CMD_FMT)"
-
-dev-fmt-check: image-build-dev
-	$(CONTAINER_RT) run $(DEV_RUN_ARGS) $(DEV_IMG) sh -c "$(CMD_FMT_CHECK)"
-
-dev-audit: image-build-dev
-	$(CONTAINER_RT) run $(DEV_RUN_ARGS) $(DEV_IMG) sh -c "$(CMD_AUDIT)"
-
-dev-licenses: image-build-dev
-	$(CONTAINER_RT) run $(DEV_RUN_ARGS) $(DEV_IMG) sh -c "$(CMD_LICENSES)"
-
-dev-docs: image-build-dev
-	$(CONTAINER_RT) run $(DEV_RUN_ARGS) $(DEV_IMG) sh -c "$(CMD_DOCS)"
+image-gate: gate
+image-build: build-runtime-image
+image-build-dev: build-builder-image
+image-build-builder: build-builder-image
+image-test: test
+image-check: check

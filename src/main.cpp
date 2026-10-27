@@ -61,23 +61,6 @@ make_c2_config(const rf_fm_demod::runtime::AppConfig &config) {
   };
 }
 
-void publish_service_status(
-    const std::shared_ptr<rf_fm_demod::c2::DataC2Client> &c2_client,
-    const rf_fm_demod::runtime::AppConfig &config,
-    std::chrono::steady_clock::time_point start_time, std::string_view state) {
-  const auto now = std::chrono::steady_clock::now();
-  const auto uptime =
-      std::chrono::duration_cast<std::chrono::seconds>(now - start_time);
-  const auto status = rf_fm_demod::c2::make_service_status(
-      config.mission_uuid, config.mission_name, config.system_uuid,
-      config.service_uuid, config.service_name,
-      rf_fm_demod::runtime::current_utc_timestamp(), config.owp_schema_version,
-      state, static_cast<std::uint64_t>(uptime.count()));
-  c2_client->publish_service_status(status);
-  spdlog::debug("Published ServiceStatus state={} uptime_seconds={}", state,
-                uptime.count());
-}
-
 void try_publish_degraded_status(
     const std::shared_ptr<rf_fm_demod::c2::DataC2Client> &c2_client,
     const rf_fm_demod::runtime::AppConfig &config,
@@ -85,7 +68,8 @@ void try_publish_degraded_status(
     std::string_view reason) noexcept {
   try {
     spdlog::warn("Publishing ServiceStatus state=DEGRADED reason={}", reason);
-    publish_service_status(c2_client, config, start_time, "DEGRADED");
+    rf_fm_demod::runtime::publish_service_status(c2_client, config, start_time,
+                                                 "DEGRADED");
   } catch (const std::exception &error) {
     spdlog::warn("failed to publish degraded ServiceStatus: {}", error.what());
   } catch (...) {
@@ -100,29 +84,6 @@ void receive_position_reports(
   try {
     while (!stop_token.stop_requested()) {
       static_cast<void>(c2_client->receive_once());
-    }
-  } catch (...) {
-    failure.record(std::current_exception());
-  }
-}
-
-void publish_periodic_service_status(
-    std::stop_token stop_token,
-    std::shared_ptr<rf_fm_demod::c2::DataC2Client> c2_client,
-    rf_fm_demod::runtime::AppConfig config,
-    std::shared_ptr<std::atomic_bool> runtime_ready,
-    std::chrono::steady_clock::time_point start_time,
-    rf_fm_demod::runtime::RuntimeFailure &failure) {
-  try {
-    const auto period =
-        std::chrono::duration<double>(1.0 / config.service_status_rate_hz);
-    while (!stop_token.stop_requested()) {
-      if (!rf_fm_demod::runtime::wait_for_stop(stop_token, period)) {
-        break;
-      }
-      const auto state =
-          rf_fm_demod::runtime::service_status_state(runtime_ready->load());
-      publish_service_status(c2_client, config, start_time, state);
     }
   } catch (...) {
     failure.record(std::current_exception());
@@ -152,7 +113,8 @@ void stop_runtime_threads(std::jthread &receive_thread,
   }
 }
 
-void run_runtime_once(const rf_fm_demod::runtime::AppConfig &config) {
+void run_runtime_once(const rf_fm_demod::runtime::AppConfig &config,
+                      std::uint64_t &report_count) {
   const auto start_time = std::chrono::steady_clock::now();
   auto c2_client =
       std::make_shared<rf_fm_demod::c2::UciOwpClient>(make_c2_config(config));
@@ -164,7 +126,8 @@ void run_runtime_once(const rf_fm_demod::runtime::AppConfig &config) {
   std::jthread feeder_thread;
 
   try {
-    publish_service_status(c2_client, config, start_time, "INITIALIZING");
+    rf_fm_demod::runtime::publish_service_status(c2_client, config, start_time,
+                                                 "INITIALIZING");
 
     const auto rf_mel_entry = rf_fm_demod::runtime::load_rf_mel_registry_entry(
         config.rf_mel_registry_path, config.rf_mel_id);
@@ -196,9 +159,9 @@ void run_runtime_once(const rf_fm_demod::runtime::AppConfig &config) {
     rf_fm_demod::runtime::RuntimeFailure runtime_failure;
     receive_thread = std::jthread(receive_position_reports, c2_client,
                                   std::ref(runtime_failure));
-    status_thread =
-        std::jthread(publish_periodic_service_status, c2_client, config,
-                     runtime_ready, start_time, std::ref(runtime_failure));
+    status_thread = std::jthread(
+        rf_fm_demod::runtime::publish_periodic_service_status, c2_client,
+        config, runtime_ready, start_time, std::ref(runtime_failure));
     feeder_thread = std::jthread(rf_fm_demod::runtime::feed_job_intervals,
                                  job_detail, config, std::ref(runtime_failure));
 
@@ -207,7 +170,6 @@ void run_runtime_once(const rf_fm_demod::runtime::AppConfig &config) {
         config.decimation_factor());
     rf_fm_demod::runtime::RateLimiter report_limiter(
         config.report_rate_limit_hz);
-    std::uint64_t report_count = 0;
     constexpr auto iq_log_interval = std::chrono::seconds{5};
     auto last_iq_log = std::chrono::steady_clock::now();
     bool logged_first_iq_frame = false;
@@ -326,9 +288,10 @@ int main(int argc, const char *const argv[]) {
     spdlog::info("SystemID: {}", config.system_uuid);
     spdlog::info("ServiceID: {}", config.service_uuid);
 
+    std::uint64_t report_count = 0;
     for (;;) {
       try {
-        run_runtime_once(config);
+        run_runtime_once(config, report_count);
       } catch (const rf_fm_demod::runtime::RfMelFatalStartupError &error) {
         spdlog::error("fatal RF MEL startup error: {}", error.what());
         throw;

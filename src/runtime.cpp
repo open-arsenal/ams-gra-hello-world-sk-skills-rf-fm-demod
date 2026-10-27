@@ -611,8 +611,53 @@ bool publish_detection_if_allowed(std::span<const float> audio,
   return true;
 }
 
-std::string_view service_status_state(const bool ready) noexcept {
+std::string_view service_status_state(const bool ready,
+                                      const bool has_error) noexcept {
+  if (has_error) {
+    return "DEGRADED";
+  }
   return ready ? "NORMAL" : "INITIALIZING";
+}
+
+void publish_service_status(
+    const std::shared_ptr<c2::DataC2Client> &c2_client, const AppConfig &config,
+    const std::chrono::steady_clock::time_point start_time,
+    const std::string_view state) {
+  const auto now = std::chrono::steady_clock::now();
+  const auto uptime =
+      std::chrono::duration_cast<std::chrono::seconds>(now - start_time);
+  const auto status = c2::make_service_status(
+      config.mission_uuid, config.mission_name, config.system_uuid,
+      config.service_uuid, config.service_name, current_utc_timestamp(),
+      config.owp_schema_version, state,
+      static_cast<std::uint64_t>(uptime.count()));
+  c2_client->publish_service_status(status);
+  spdlog::debug("Published ServiceStatus state={} uptime_seconds={}", state,
+                uptime.count());
+}
+
+void publish_periodic_service_status(
+    std::stop_token stop_token, std::shared_ptr<c2::DataC2Client> c2_client,
+    AppConfig config, std::shared_ptr<std::atomic_bool> runtime_ready,
+    const std::chrono::steady_clock::time_point start_time,
+    RuntimeFailure &failure) {
+  try {
+    const auto period =
+        std::chrono::duration<double>(1.0 / config.service_status_rate_hz);
+    while (!stop_token.stop_requested()) {
+      if (!wait_for_stop(stop_token, period)) {
+        break;
+      }
+      if (failure.has_error()) {
+        break;
+      }
+      const auto state =
+          service_status_state(runtime_ready->load(), failure.has_error());
+      publish_service_status(c2_client, config, start_time, state);
+    }
+  } catch (...) {
+    failure.record(std::current_exception());
+  }
 }
 
 std::string current_utc_timestamp() {
@@ -999,6 +1044,44 @@ ThreadSafeIqQueue::pop_for(const std::chrono::milliseconds timeout) {
 
 std::function<void(std::shared_ptr<ams::iface::rfmel::ProductRxMetadata>,
                    ams::iface::rfmel::JobDataPointer, std::size_t)>
+create_rx_callback(std::weak_ptr<ThreadSafeIqQueue> queue) {
+  return [queue = std::move(queue)](
+             std::shared_ptr<ams::iface::rfmel::ProductRxMetadata> metadata,
+             const ams::iface::rfmel::JobDataPointer data_ptr,
+             const std::size_t count) {
+    auto locked_queue = queue.lock();
+    if (!locked_queue) {
+      return;
+    }
+    if (std::holds_alternative<ams::iface::rfmel::MELComplex<int16_t> *>(
+            data_ptr)) {
+      const auto *const ptr =
+          std::get<ams::iface::rfmel::MELComplex<int16_t> *>(data_ptr);
+      if (ptr == nullptr) {
+        spdlog::warn("received null data pointer in RF MEL callback");
+        return;
+      }
+      if (count == 0U) {
+        spdlog::warn("received empty RF MEL callback frame");
+        return;
+      }
+      if (count > kMaxIqFrameSamples) {
+        spdlog::warn("dropped oversized RF MEL callback frame: samples={} "
+                     "max_samples={}",
+                     count, kMaxIqFrameSamples);
+        return;
+      }
+      std::vector<ams::iface::rfmel::MELComplex<int16_t>> frame(ptr,
+                                                                ptr + count);
+      locked_queue->push(IqFrame{std::move(frame), std::move(metadata)});
+    } else {
+      spdlog::warn("received unexpected data format in RF MEL callback");
+    }
+  };
+}
+
+std::function<void(std::shared_ptr<ams::iface::rfmel::ProductRxMetadata>,
+                   ams::iface::rfmel::JobDataPointer, std::size_t)>
 create_rx_callback(ThreadSafeIqQueue &queue) {
   return
       [&queue](std::shared_ptr<ams::iface::rfmel::ProductRxMetadata> metadata,
@@ -1034,7 +1117,8 @@ create_rx_callback(ThreadSafeIqQueue &queue) {
 RxEndpointQueueBinding::RxEndpointQueueBinding(
     std::shared_ptr<ams::iface::rfmel::ProductRxEndpoint> endpoint,
     const std::size_t queue_capacity)
-    : queue_(queue_capacity), callback_(create_rx_callback(queue_)),
+    : queue_(std::make_shared<ThreadSafeIqQueue>(queue_capacity)),
+      callback_(create_rx_callback(std::weak_ptr<ThreadSafeIqQueue>(queue_))),
       endpoint_(std::move(endpoint)) {
   if (!endpoint_) {
     throw std::runtime_error("RF MEL ProductRxEndpoint is unavailable");
@@ -1042,7 +1126,16 @@ RxEndpointQueueBinding::RxEndpointQueueBinding(
   endpoint_->setDataReadyCallback(callback_);
 }
 
-ThreadSafeIqQueue &RxEndpointQueueBinding::queue() noexcept { return queue_; }
+RxEndpointQueueBinding::~RxEndpointQueueBinding() {
+  if (endpoint_ && endpoint_.use_count() > 1) {
+    std::function<void(std::shared_ptr<ams::iface::rfmel::ProductRxMetadata>,
+                       ams::iface::rfmel::JobDataPointer, std::size_t)>
+        cleared = nullptr;
+    endpoint_->setDataReadyCallback(cleared);
+  }
+}
+
+ThreadSafeIqQueue &RxEndpointQueueBinding::queue() noexcept { return *queue_; }
 
 std::vector<std::complex<float>> mel_complex_to_float(
     std::span<const ams::iface::rfmel::MELComplex<int16_t>> samples) {

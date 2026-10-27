@@ -15,3 +15,4 @@ vendor/libs/*
 !vendor/libs/.gitkeep
 vendor/ams-interfaces/
 vendor/ams-libraries/
+vcpkg_installed/

@@ -18,7 +18,9 @@ ARCH="${3:?Usage: bundle.sh <runtime|devkit> <tag> <arch>}"
 COMMIT="${CI_COMMIT_SHA:-$(git rev-parse HEAD)}"
 SHORT_SHA="${CI_COMMIT_SHORT_SHA:-$(git rev-parse --short HEAD)}"
 PIPELINE_URL="${CI_PIPELINE_URL:-local}"
-REGISTRY="${CI_REGISTRY_IMAGE:-registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/skills/rf-fm-demod}"
+CI_REGISTRY="${CI_REGISTRY:-registry.gitlab.com}"
+HELLO_WORLD_SK_NAMESPACE="${HELLO_WORLD_SK_NAMESPACE:-open-arsenal/ams-gra/hello-world-sk}"
+REGISTRY="${CI_REGISTRY_IMAGE:-${CI_REGISTRY}/${HELLO_WORLD_SK_NAMESPACE}/skills/rf-fm-demod}"
 CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 if [[ "$VARIANT" != "runtime" && "$VARIANT" != "devkit" ]]; then
@@ -80,12 +82,51 @@ chmod +x "${BUNDLE_DIR}/bin/${PROJECT}"
 # ── Assemble LICENSE/LICENSES/ and sboms/ directories ─────────────────────────
 mkdir -p "${BUNDLE_DIR}/LICENSES" "${BUNDLE_DIR}/sboms"
 
+extract_licenses() {
+  if [[ -f "THIRD_PARTY_LICENSES.html" ]]; then
+    return 0
+  fi
+
+  local builder_image="${REGISTRY}/builder:${TAG}"
+  echo "Extracting THIRD_PARTY_LICENSES.html from ${builder_image}..."
+  local container_id=""
+
+  if ! container_id=$(buildah from --arch="${ARCH}" "${builder_image}"); then
+    echo "ERROR: failed to create extraction container from ${builder_image}" >&2
+    exit 1
+  fi
+
+  if buildah run "$container_id" test -f /build/THIRD_PARTY_LICENSES.html 2>/dev/null; then
+    if ! buildah run "$container_id" cat /build/THIRD_PARTY_LICENSES.html > THIRD_PARTY_LICENSES.html; then
+      buildah rm "$container_id" >/dev/null 2>&1 || true
+      echo "ERROR: failed to extract /build/THIRD_PARTY_LICENSES.html from ${builder_image}" >&2
+      exit 1
+    fi
+  else
+    if [[ -f "scripts/generate_licenses.py" ]]; then
+      buildah copy "$container_id" scripts/generate_licenses.py /build/scripts/generate_licenses.py >/dev/null 2>&1 || true
+    fi
+    if ! buildah run "$container_id" sh -c 'cd /build && python3 scripts/generate_licenses.py && cat THIRD_PARTY_LICENSES.html' > THIRD_PARTY_LICENSES.html; then
+      buildah rm "$container_id" >/dev/null 2>&1 || true
+      echo "ERROR: failed to generate THIRD_PARTY_LICENSES.html from ${builder_image}" >&2
+      exit 1
+    fi
+  fi
+
+  buildah rm "$container_id" >/dev/null 2>&1 || true
+}
+
+extract_licenses
+
 # Required contract files
 require_file LICENSE
 require_file THIRD_PARTY_LICENSES.html
 
 # Project license and licensing intent at top-level
 cp LICENSE "${BUNDLE_DIR}/LICENSE"
+if [[ -f "INTENT.md" ]]; then
+  cp INTENT.md "${BUNDLE_DIR}/INTENT.md"
+fi
 
 # Non-package-manager dependency licenses (if any exist)
 if [ -d LICENSES ] && [ "$(ls -A LICENSES 2>/dev/null)" ]; then
@@ -118,6 +159,9 @@ if [[ "$VARIANT" == "devkit" ]]; then
 
   cp compose.hitl.yaml "${BUNDLE_DIR}/compose.hitl.yaml"
   set_compose_image "${BUNDLE_DIR}/compose.hitl.yaml" "${REGISTRY}:${TAG}"
+
+  cp compose.dev.yaml "${BUNDLE_DIR}/compose.dev.yaml"
+  set_compose_image "${BUNDLE_DIR}/compose.dev.yaml" "${REGISTRY}/builder:${TAG}"
 fi
 
 # ── Generate manifest.json ────────────────────────────────────────────────────
