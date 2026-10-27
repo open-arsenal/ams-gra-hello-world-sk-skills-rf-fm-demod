@@ -4,6 +4,7 @@
 #include <rfmel/rfmeltypes/MELComplex.h>
 #include <rfmel/rfmeltypes/ProductRxMetadata.h>
 
+#include <atomic>
 #include <chrono>
 #include <complex>
 #include <condition_variable>
@@ -18,6 +19,7 @@
 #include <queue>
 #include <span>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -247,8 +249,23 @@ should_publish_detection(std::span<const float> audio, float energy_threshold,
     std::chrono::steady_clock::time_point now, std::string_view timestamp,
     c2::DataC2Client &c2_client, std::uint64_t &report_count);
 
-/// Returns the externally reported service state for current runtime readiness.
-[[nodiscard]] std::string_view service_status_state(bool ready) noexcept;
+/// Returns the externally reported service state for current runtime readiness
+/// and failure state.
+[[nodiscard]] std::string_view
+service_status_state(bool ready, bool has_error = false) noexcept;
+
+/// Publishes a service status message to C2 over OWP.
+void publish_service_status(const std::shared_ptr<c2::DataC2Client> &c2_client,
+                            const AppConfig &config,
+                            std::chrono::steady_clock::time_point start_time,
+                            std::string_view state);
+
+/// Periodically publishes service status heartbeats until stop is requested
+/// or a runtime failure is detected.
+void publish_periodic_service_status(
+    std::stop_token stop_token, std::shared_ptr<c2::DataC2Client> c2_client,
+    AppConfig config, std::shared_ptr<std::atomic_bool> runtime_ready,
+    std::chrono::steady_clock::time_point start_time, RuntimeFailure &failure);
 
 /// Formats the current UTC time as an ISO-8601 timestamp with whole seconds.
 [[nodiscard]] std::string current_utc_timestamp();
@@ -464,6 +481,13 @@ private:
          ams::iface::rfmel::JobDataPointer, std::size_t)>
 create_rx_callback(ThreadSafeIqQueue &queue);
 
+/// Creates an RF MEL receive callback that holds a weak reference to the queue,
+/// safely dropping frames if the queue has been destroyed.
+[[nodiscard]] std::function<
+    void(std::shared_ptr<ams::iface::rfmel::ProductRxMetadata>,
+         ams::iface::rfmel::JobDataPointer, std::size_t)>
+create_rx_callback(std::weak_ptr<ThreadSafeIqQueue> queue);
+
 /// Owns an RF MEL product receive endpoint, its callback, and the queue used by
 /// that callback.
 ///
@@ -477,6 +501,7 @@ public:
   RxEndpointQueueBinding(
       std::shared_ptr<ams::iface::rfmel::ProductRxEndpoint> endpoint,
       std::size_t queue_capacity);
+  ~RxEndpointQueueBinding();
 
   RxEndpointQueueBinding(const RxEndpointQueueBinding &) = delete;
   RxEndpointQueueBinding &operator=(const RxEndpointQueueBinding &) = delete;
@@ -487,7 +512,7 @@ public:
   [[nodiscard]] ThreadSafeIqQueue &queue() noexcept;
 
 private:
-  ThreadSafeIqQueue queue_;
+  std::shared_ptr<ThreadSafeIqQueue> queue_;
   std::function<void(std::shared_ptr<ams::iface::rfmel::ProductRxMetadata>,
                      ams::iface::rfmel::JobDataPointer, std::size_t)>
       callback_;

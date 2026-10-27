@@ -34,7 +34,7 @@ make validate-rf-mel
 
 `make gate-fast` and `make gate` run source-mounted build/test checks without requiring implementation-specific artifacts. `make integration-gate` additionally validates the staged AMS GRA RF MEL shared library (e.g., MEL provider) and runs the compose-backed integration smoke test, so the Squall RF and Couloir images (matching the configured `SQUALL_MEL_VERSION`) must already exist in the local container image store. Local validation does not download package files or pull container images.
 
-CI resolves Squall relative to this skill's namespace (`${CI_PROJECT_NAMESPACE%/skills}/sensors/squall`) by default. Each native builder-image build downloads `libsquall_rf_mel-${SQUALL_MEL_VERSION}-el10-${ARCH}.so` from that project's generic package registry into `vendor/libs/librf_mel.so`. Runtime builds require Squall RF and Couloir images from `${CI_REGISTRY}` under the same project path, using the same `SQUALL_MEL_VERSION` tag for both amd64 and arm64. See [CI variables](docs/configuration.md#ci-variables) for project, registry, and image overrides.
+CI resolves Squall under `${HELLO_WORLD_SK_NAMESPACE}/sensors/squall` by default. Each native builder-image build downloads `libsquall_rf_mel-${SQUALL_MEL_VERSION}-el10-${ARCH}.so` from that project's generic package registry into `vendor/libs/librf_mel.so`. Runtime builds require Squall RF and Couloir images from `${CI_REGISTRY}` under the same project path, using the same `SQUALL_MEL_VERSION` tag for both amd64 and arm64. See [CI variables](docs/configuration.md#ci-variables) for project, registry, and image overrides.
 
 CI runs a runtime image packaging smoke check and publishes generated API docs as job artifacts, but it does not launch the compose-backed smoke stack.
 
@@ -101,6 +101,40 @@ podman-compose up
 ```
 
 The `ffplay -ar` value must match `audio_sample_rate_hz`. The RF backend (MFA) sample rate must match `iq_sample_rate_hz`, and the RF backend config feeding RF MEL must set `[format_conversion] target_format = "complex_int16"`. The configured OWP server must be reachable before RF MEL processing starts, and its service configuration must authorize the `owp_service_id` value from the config file.
+
+## Supported Development Paths
+
+This repository adopts the Unified Makefile Contract (`CONTAINER ?= 0`) and supports four development workflows:
+
+### 1. Direct Host Execution (Default)
+Run validation and builds directly on the host using the local C++20 / CMake toolchain:
+```bash
+make check       # Format check (clang-format) and CMake build check
+make test        # Run unit and integration test suite via ctest
+make gate-fast   # Fast iteration loop (check-fast + test-fast)
+make gate        # Full validation gate (check + test + audit)
+make build       # Compile rf-fm-demod binaries
+```
+*Note: AMS interface dependencies in `vendor/ams-interfaces/` and the RF MEL runtime library at `vendor/libs/librf_mel.so` are automatically resolved from your local workspace (`../../interfaces`, `../../libraries`, `../../sensors/squall`) or container image cache via `make ensure-interfaces`.*
+
+### 2. Containerized Development (`CONTAINER=1`)
+Wrap execution in a development container via Podman without installing local C++ or vcpkg tooling:
+```bash
+export CONTAINER=1
+make gate-fast   # Executes check-fast and test-fast inside rf-fm-demod-dev container
+make gate        # Executes full validation gate inside container
+```
+
+### 3. Container Image Assembly
+Build the multi-stage container images locally:
+```bash
+make build-runtime-image    # Build minimal production runtime image (rf-fm-demod:latest)
+make build-builder-image    # Build builder and dev images (rf-fm-demod-builder:latest, rf-fm-demod-dev:latest)
+make image                  # Alias to build-runtime-image
+```
+
+### 4. Devcontainer Integration
+Open in VS Code Dev Containers or any OCI-compliant devcontainer CLI (`.devcontainer/devcontainer.json` targets the `dev` stage in `Containerfile`).
 
 ## Architecture
 

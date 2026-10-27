@@ -1,0 +1,17 @@
+{
+  "name": "RF FM Demod Devcontainer",
+  "build": {
+    "dockerfile": "../Containerfile",
+    "target": "dev",
+    "context": ".."
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "llvm-vs-code-extensions.vscode-clangd",
+        "ms-vscode.cmake-tools",
+        "ms-vscode.cpptools"
+      ]
+    }
+  }
+}

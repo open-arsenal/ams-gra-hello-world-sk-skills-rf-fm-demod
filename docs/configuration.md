@@ -165,8 +165,12 @@ The runtime opens separate OWP WebSocket sessions for `PositionReport` subscript
 | `COMPOSE` | `podman-compose` | Compose command used by `make compose-up`, `make compose-build-up`, and `make compose-dev-up`. |
 | `CACHE_KEY` | `rf-fm-demod` | Prefix for local container volume cache names. |
 | `RF_FM_SKILL_RF_MEL_LIBRARY` | `vendor/libs/librf_mel.so` | Local AMS GRA RF MEL shared library (e.g., MEL provider) path validated by implementation-specific checks. Runtime image packaging requires the canonical build-context path. |
+| `CI_SERVER_FQDN` | `gitlab.com` | GitLab server FQDN used to derive `CI_API_V4_URL` and dependency clone URLs. |
+| `CI_REGISTRY` | `registry.gitlab.com` | Container registry host used to derive `SQUALL_MEL_REGISTRY`. |
+| `CI_API_V4_URL` | `https://$(CI_SERVER_FQDN)/api/v4` | GitLab API base URL used to derive the integration package download URL. |
+| `HELLO_WORLD_SK_NAMESPACE` | `open-arsenal/ams-gra/hello-world-sk` | Root HWSK namespace used to derive Squall registry, package project, and dependency clone paths. |
 | `SQUALL_MEL_VERSION` | project default | Squall MEL package and image version used by local smoke validation and CI artifact staging. |
-| `SQUALL_MEL_REGISTRY` | `registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/sensors/squall` | Registry namespace for released Squall images (Squall is used as the first integration for demo purposes, but the skill is independent). |
+| `SQUALL_MEL_REGISTRY` | `$(CI_REGISTRY)/$(HELLO_WORLD_SK_NAMESPACE)/sensors/squall` | Registry namespace for released Squall images (Squall is used as the first integration for demo purposes, but the skill is independent). |
 | `SQUALL_RF_IMAGE` | `$(SQUALL_MEL_REGISTRY)/rf:$(SQUALL_MEL_VERSION)` | Squall RF image used by the local compose-backed smoke test and CI image availability check. |
 | `SQUALL_COULOIR_IMAGE` | `$(SQUALL_MEL_REGISTRY)/couloir:$(SQUALL_MEL_VERSION)` | Squall Couloir image used by the local compose-backed smoke test and CI image availability check. |
 
@@ -191,13 +195,13 @@ The smoke runner does not pull images, download packages, or rebuild the runtime
 | Variable | Default | Description |
 |---|---:|---|
 | `SQUALL_MEL_VERSION` | project default | Squall MEL package and prerequisite image version. |
-| `SQUALL_REPO_PATH` | `${CI_PROJECT_NAMESPACE%/skills}/sensors/squall` | Squall project path on the current GitLab server, used for package downloads and the default image registry prefix. |
+| `HELLO_WORLD_SK_NAMESPACE` | `open-arsenal/ams-gra/hello-world-sk` | Root HWSK namespace on the current GitLab server (`${HELLO_WORLD_SK_NAMESPACE}/sensors/squall`), used for package downloads and the default image registry prefix. |
 | `SQUALL_MEL_PACKAGE_URL` | Computed from the resolved Squall project, version, and architecture | Download URL for the AMS GRA RF MEL shared library (e.g., MEL provider), constructed by the builder job. |
 | `SQUALL_MEL_REGISTRY` | `${CI_REGISTRY}/<resolved Squall project path>` | Registry prefix for Squall prerequisite images. |
 | `SQUALL_RF_IMAGE` | `${SQUALL_MEL_REGISTRY}/rf:${SQUALL_MEL_VERSION}` | Squall RF image pre-pulled by CI image builds. |
 | `SQUALL_COULOIR_IMAGE` | `${SQUALL_MEL_REGISTRY}/couloir:${SQUALL_MEL_VERSION}` | Squall Couloir image pre-pulled by CI image builds. |
 
-The job shell resolves the project-relative defaults. Non-empty `SQUALL_REPO_PATH`, `SQUALL_MEL_REGISTRY`, `SQUALL_RF_IMAGE`, and `SQUALL_COULOIR_IMAGE` CI variables override their respective defaults. Explicit image references take precedence over references derived from the registry prefix.
+The job shell resolves the project-relative defaults. Non-empty `HELLO_WORLD_SK_NAMESPACE`, `SQUALL_MEL_REGISTRY`, `SQUALL_RF_IMAGE`, and `SQUALL_COULOIR_IMAGE` CI variables override their respective defaults. Explicit image references take precedence over references derived from the registry prefix.
 
 CI does not launch the compose-backed smoke stack. It downloads and validates the AMS GRA RF MEL shared library (e.g., MEL provider) during builder-image creation, verifies the configured Squall RF and Couloir images are available during runtime image packaging, runs a packaging smoke check against the built runtime image, scans both runtime and builder images, and publishes generated API docs from the audit job.
 

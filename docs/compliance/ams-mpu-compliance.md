@@ -13,7 +13,7 @@ This document assesses the compliance of `rf-fm-demod` against the AMS GRA requi
 It acts as an AMS GRA Skill (AMS GRA Service MPU) deployed in a General Purpose Processor (GPP) environment.
 
 ## 3. Interfaces
-* **Message Exchange Layer (MEL)**: Consumes high-bandwidth `ComplexINT16` IQ frames via the AMS GRA RF MEL API (loaded dynamically at runtime via a provided `librf_mel.so`).
+* **MFA Encapsulation Layer (MEL)**: Consumes high-bandwidth `ComplexINT16` IQ frames via the AMS GRA RF MEL API (loaded dynamically at runtime via a provided `librf_mel.so`).
 * **Open Mission Systems (OMS)**: Communicates via UCI/OWP WebSockets to publish `SignalReport` and `ServiceStatus` messages and subscribe to `PositionReport`.
 
 ### 3.1. RF MEL Integration Sequence

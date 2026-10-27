@@ -65,6 +65,19 @@ public:
 /// Returns true when a string matches the OWP identifier grammar.
 [[nodiscard]] bool is_owp_identifier(std::string_view value) noexcept;
 
+/// Returns true when a string matches the UCI ISO-8601 UTC Zulu timestamp
+/// grammar (YYYY-MM-DDTHH:MM:SS[.s+]Z).
+[[nodiscard]] bool is_valid_uci_timestamp(std::string_view timestamp) noexcept;
+
+/// Returns true when a string matches a supported UCI AltitudeReferenceEnum
+/// value.
+[[nodiscard]] bool is_valid_altitude_reference(std::string_view value) noexcept;
+
+/// Returns true when latitude and longitude are within UCI geodetic radian
+/// bounds
+/// ([-pi/2, pi/2] for latitude and [-pi, pi] for longitude).
+[[nodiscard]] bool is_valid_geodetic_coordinate(double latitude,
+                                                double longitude) noexcept;
 /// Builds the minimal UCI `SignalReport` structure accepted by the UCI v2.5
 /// schema subset.
 [[nodiscard]] nlohmann::json make_minimal_signal_report(

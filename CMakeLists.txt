@@ -129,7 +129,7 @@ target_link_libraries(rf-fm-demod-owp-fixture
 
 target_compile_features(rf-fm-demod-owp-fixture PRIVATE cxx_std_20)
 
-install(TARGETS rf-fm-demod rf-fm-demod-owp-fixture RUNTIME DESTINATION bin)
+install(TARGETS rf-fm-demod RUNTIME DESTINATION bin)
 
 enable_testing()
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
@@ -245,6 +245,7 @@ add_executable(fm_demod_test
     tests/test_c2.cpp
     tests/test_dsp.cpp
     tests/test_logging.cpp
+    tests/test_owp_fixture.cpp
     tests/test_runtime.cpp
 )
 

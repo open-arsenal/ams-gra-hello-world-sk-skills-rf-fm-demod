@@ -11,8 +11,10 @@
 #include <chrono>
 #include <exception>
 #include <future>
+#include <limits>
 #include <memory>
 #include <mutex>
+#include <numbers>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -30,6 +32,9 @@ namespace websocket = beast::websocket;
 using tcp = boost::asio::ip::tcp;
 
 using rf_fm_demod::c2::is_owp_identifier;
+using rf_fm_demod::c2::is_valid_altitude_reference;
+using rf_fm_demod::c2::is_valid_geodetic_coordinate;
+using rf_fm_demod::c2::is_valid_uci_timestamp;
 using rf_fm_demod::c2::make_minimal_signal_report;
 using rf_fm_demod::c2::make_service_status;
 using rf_fm_demod::c2::make_signal_report;
@@ -224,6 +229,39 @@ TEST(C2IdentifierTest, ValidatesOwpIdentifierGrammar) {
   EXPECT_FALSE(is_owp_identifier(std::string{"caf\xC3\xA9"}));
 }
 
+TEST(C2ValidationTest, ValidatesUciTimestampGrammar) {
+  EXPECT_TRUE(is_valid_uci_timestamp("2026-01-01T00:00:00Z"));
+  EXPECT_TRUE(is_valid_uci_timestamp("2026-10-06T12:34:56.789Z"));
+  EXPECT_FALSE(is_valid_uci_timestamp(""));
+  EXPECT_FALSE(is_valid_uci_timestamp("nonsenseZ"));
+  EXPECT_FALSE(is_valid_uci_timestamp("2026-01-01T00:00:00"));
+  EXPECT_FALSE(is_valid_uci_timestamp("2026-13-01T00:00:00Z"));
+}
+
+TEST(C2ValidationTest, ValidatesAltitudeReferenceEnum) {
+  EXPECT_TRUE(is_valid_altitude_reference("WGS84"));
+  EXPECT_TRUE(is_valid_altitude_reference("WGS_84"));
+  EXPECT_TRUE(is_valid_altitude_reference("WGS_HAE"));
+  EXPECT_TRUE(is_valid_altitude_reference("MSL"));
+  EXPECT_TRUE(is_valid_altitude_reference("AGL"));
+  EXPECT_TRUE(is_valid_altitude_reference("ALTITUDE_BAROMETRIC"));
+  EXPECT_FALSE(is_valid_altitude_reference(""));
+  EXPECT_FALSE(is_valid_altitude_reference("INVALID"));
+  EXPECT_FALSE(is_valid_altitude_reference("wgs84"));
+}
+
+TEST(C2ValidationTest, ValidatesGeodeticRadianBounds) {
+  EXPECT_TRUE(is_valid_geodetic_coordinate(0.0, 0.0));
+  EXPECT_TRUE(
+      is_valid_geodetic_coordinate(std::numbers::pi / 2.0, std::numbers::pi));
+  EXPECT_TRUE(
+      is_valid_geodetic_coordinate(-std::numbers::pi / 2.0, -std::numbers::pi));
+  EXPECT_FALSE(is_valid_geodetic_coordinate(2.0, 0.0));
+  EXPECT_FALSE(is_valid_geodetic_coordinate(0.0, 4.0));
+  EXPECT_FALSE(is_valid_geodetic_coordinate(
+      std::numeric_limits<double>::infinity(), 0.0));
+}
+
 TEST(UciOwpClientTest, AcceptsIpv4LiteralUriWithOptionalPath) {
   auto config = config_for_port(31042);
   config.uri = "ws://127.0.0.1:31042/owp";
@@ -363,6 +401,79 @@ TEST(SignalReportBuilderTest, OmitsCollectorKinematicsWhenPositionIsMissing) {
                        .at("FrequencyAverage")
                        .get<double>(),
                    106'300'000.0);
+}
+
+TEST(SignalReportBuilderTest, RejectsMalformedPositionTimestamp) {
+  auto invalid_position = nlohmann::json::parse(kPositionReport);
+  invalid_position["PositionReport"]["MessageData"]["InertialState"]["Position"]
+                  ["Timestamp"] = "invalid_timestamp";
+  EXPECT_THROW(
+      static_cast<void>(make_signal_report(
+          "11111111-2222-3333-4444-555555555555", "mission",
+          "550e8400-e29b-41d4-a716-446655440000",
+          "22222222-2222-4222-8222-222222222222",
+          "550e8400-e29b-41d4-a716-446655440010",
+          "550e8400-e29b-41d4-a716-446655440020", "2026-01-01T00:00:00Z",
+          "002.5.0", 106'300'000.0, invalid_position)),
+      std::invalid_argument);
+}
+
+TEST(SignalReportBuilderTest, RejectsNonStringAltitudeReference) {
+  auto invalid_position = nlohmann::json::parse(kPositionReport);
+  invalid_position["PositionReport"]["MessageData"]["InertialState"]["Position"]
+                  ["AltitudeReference"] = nlohmann::json{{"nested", "object"}};
+  EXPECT_THROW(
+      static_cast<void>(make_signal_report(
+          "11111111-2222-3333-4444-555555555555", "mission",
+          "550e8400-e29b-41d4-a716-446655440000",
+          "22222222-2222-4222-8222-222222222222",
+          "550e8400-e29b-41d4-a716-446655440010",
+          "550e8400-e29b-41d4-a716-446655440020", "2026-01-01T00:00:00Z",
+          "002.5.0", 106'300'000.0, invalid_position)),
+      std::invalid_argument);
+}
+
+TEST(SignalReportBuilderTest, RejectsInvalidAltitudeReferenceEnum) {
+  auto invalid_position = nlohmann::json::parse(kPositionReport);
+  invalid_position["PositionReport"]["MessageData"]["InertialState"]["Position"]
+                  ["AltitudeReference"] = "INVALID_ENUM";
+  EXPECT_THROW(
+      static_cast<void>(make_signal_report(
+          "11111111-2222-3333-4444-555555555555", "mission",
+          "550e8400-e29b-41d4-a716-446655440000",
+          "22222222-2222-4222-8222-222222222222",
+          "550e8400-e29b-41d4-a716-446655440010",
+          "550e8400-e29b-41d4-a716-446655440020", "2026-01-01T00:00:00Z",
+          "002.5.0", 106'300'000.0, invalid_position)),
+      std::invalid_argument);
+}
+
+TEST(SignalReportBuilderTest, RejectsOutOfRangeGeodeticCoordinates) {
+  auto invalid_latitude = nlohmann::json::parse(kPositionReport);
+  invalid_latitude["PositionReport"]["MessageData"]["InertialState"]["Position"]
+                  ["Latitude"] = 2.0;
+  EXPECT_THROW(
+      static_cast<void>(make_signal_report(
+          "11111111-2222-3333-4444-555555555555", "mission",
+          "550e8400-e29b-41d4-a716-446655440000",
+          "22222222-2222-4222-8222-222222222222",
+          "550e8400-e29b-41d4-a716-446655440010",
+          "550e8400-e29b-41d4-a716-446655440020", "2026-01-01T00:00:00Z",
+          "002.5.0", 106'300'000.0, invalid_latitude)),
+      std::invalid_argument);
+
+  auto invalid_longitude = nlohmann::json::parse(kPositionReport);
+  invalid_longitude["PositionReport"]["MessageData"]["InertialState"]
+                   ["Position"]["Longitude"] = 4.0;
+  EXPECT_THROW(
+      static_cast<void>(make_signal_report(
+          "11111111-2222-3333-4444-555555555555", "mission",
+          "550e8400-e29b-41d4-a716-446655440000",
+          "22222222-2222-4222-8222-222222222222",
+          "550e8400-e29b-41d4-a716-446655440010",
+          "550e8400-e29b-41d4-a716-446655440020", "2026-01-01T00:00:00Z",
+          "002.5.0", 106'300'000.0, invalid_longitude)),
+      std::invalid_argument);
 }
 
 TEST(UciOwpClientTest, ConnectsSubscribesAndCachesPositionReport) {

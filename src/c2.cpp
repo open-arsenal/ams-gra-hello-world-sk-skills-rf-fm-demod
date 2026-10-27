@@ -11,12 +11,91 @@
 #include <charconv>
 #include <cmath>
 #include <mutex>
+#include <numbers>
 #include <spdlog/spdlog.h>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
 
 namespace rf_fm_demod::c2 {
+
+bool is_valid_uci_timestamp(std::string_view ts) noexcept {
+  if (ts.length() < 20 || ts.back() != 'Z') {
+    return false;
+  }
+  if (ts[4] != '-' || ts[7] != '-' || ts[10] != 'T' || ts[13] != ':' ||
+      ts[16] != ':') {
+    return false;
+  }
+  auto is_digit = [](char c) noexcept { return c >= '0' && c <= '9'; };
+  for (std::size_t i = 0; i < 4; ++i) {
+    if (!is_digit(ts[i])) {
+      return false;
+    }
+  }
+  if (!is_digit(ts[5]) || !is_digit(ts[6])) {
+    return false;
+  }
+  const int month = (ts[5] - '0') * 10 + (ts[6] - '0');
+  if (month < 1 || month > 12) {
+    return false;
+  }
+  if (!is_digit(ts[8]) || !is_digit(ts[9])) {
+    return false;
+  }
+  const int day = (ts[8] - '0') * 10 + (ts[9] - '0');
+  if (day < 1 || day > 31) {
+    return false;
+  }
+  if (!is_digit(ts[11]) || !is_digit(ts[12])) {
+    return false;
+  }
+  const int hour = (ts[11] - '0') * 10 + (ts[12] - '0');
+  if (hour < 0 || hour > 23) {
+    return false;
+  }
+  if (!is_digit(ts[14]) || !is_digit(ts[15])) {
+    return false;
+  }
+  const int minute = (ts[14] - '0') * 10 + (ts[15] - '0');
+  if (minute < 0 || minute > 59) {
+    return false;
+  }
+  if (!is_digit(ts[17]) || !is_digit(ts[18])) {
+    return false;
+  }
+  const int second = (ts[17] - '0') * 10 + (ts[18] - '0');
+  if (second < 0 || second > 60) {
+    return false;
+  }
+  if (ts.length() > 20) {
+    if (ts[19] != '.') {
+      return false;
+    }
+    if (ts.length() == 21) {
+      return false;
+    }
+    for (std::size_t i = 20; i < ts.length() - 1; ++i) {
+      if (!is_digit(ts[i])) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool is_valid_altitude_reference(std::string_view value) noexcept {
+  return value == "WGS84" || value == "WGS_84" || value == "WGS_HAE" ||
+         value == "MSL" || value == "AGL" || value == "ALTITUDE_BAROMETRIC";
+}
+
+bool is_valid_geodetic_coordinate(double latitude, double longitude) noexcept {
+  return std::isfinite(latitude) && std::isfinite(longitude) &&
+         latitude >= -std::numbers::pi / 2.0 &&
+         latitude <= std::numbers::pi / 2.0 && longitude >= -std::numbers::pi &&
+         longitude <= std::numbers::pi;
+}
+
 namespace {
 
 namespace beast = boost::beast;
@@ -262,12 +341,34 @@ void require_number_field(const nlohmann::json &payload,
   }
 }
 
+[[nodiscard]] double require_angle_field(const nlohmann::json &payload,
+                                         const std::string_view field,
+                                         const double min_val,
+                                         const double max_val) {
+  const auto key = std::string{field};
+  if (!payload.contains(key) || !payload.at(key).is_number()) {
+    throw std::invalid_argument("PositionReport field is missing or not a "
+                                "number: " +
+                                key);
+  }
+  const auto val = payload.at(key).get<double>();
+  if (!std::isfinite(val) || val < min_val || val > max_val) {
+    throw std::invalid_argument("PositionReport " + key +
+                                " is out of valid geodetic radian bounds");
+  }
+  return val;
+}
+
 void require_position_timestamp(const nlohmann::json &position) {
   if (!position.contains("Timestamp") ||
-      !position.at("Timestamp").is_string() ||
-      position.at("Timestamp").get<std::string>().empty()) {
+      !position.at("Timestamp").is_string()) {
     throw std::invalid_argument(
         "PositionReport Position.Timestamp is missing or invalid");
+  }
+  const auto ts = position.at("Timestamp").get<std::string>();
+  if (!is_valid_uci_timestamp(ts)) {
+    throw std::invalid_argument("PositionReport Position.Timestamp must be a "
+                                "valid ISO-8601 UTC Zulu timestamp");
   }
 }
 
@@ -285,20 +386,29 @@ void require_position_timestamp(const nlohmann::json &position) {
   if (!position.is_object()) {
     throw std::invalid_argument("PositionReport Position must be an object");
   }
-  require_number_field(position, "Latitude");
-  require_number_field(position, "Longitude");
+  const auto lat = require_angle_field(
+      position, "Latitude", -std::numbers::pi / 2.0, std::numbers::pi / 2.0);
+  const auto lon = require_angle_field(position, "Longitude", -std::numbers::pi,
+                                       std::numbers::pi);
   require_number_field(position, "Altitude");
   require_position_timestamp(position);
 
   const auto fixed_point_base = nlohmann::json{
-      {"Latitude", position.at("Latitude")},
-      {"Longitude", position.at("Longitude")},
+      {"Latitude", lat},
+      {"Longitude", lon},
       {"Altitude", position.at("Altitude")},
   };
 
   auto fixed_point = fixed_point_base;
   if (position.contains("AltitudeReference")) {
-    fixed_point["AltitudeReference"] = position.at("AltitudeReference");
+    const auto &alt_ref = position.at("AltitudeReference");
+    if (!alt_ref.is_string() ||
+        !is_valid_altitude_reference(alt_ref.get<std::string>())) {
+      throw std::invalid_argument(
+          "PositionReport Position.AltitudeReference must be a valid UCI "
+          "altitude reference enum");
+    }
+    fixed_point["AltitudeReference"] = alt_ref;
   }
 
   return nlohmann::json{
