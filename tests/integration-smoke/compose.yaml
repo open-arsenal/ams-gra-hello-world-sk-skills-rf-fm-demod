@@ -1,8 +1,8 @@
 services:
   owp-fixture:
-    image: ${RF_FM_SKILL_DEV_IMAGE}
+    image: ${LA_CAL_HARNESS_IMAGE}
     network_mode: host
-    entrypoint: ["/workspace/build/rf-fm-demod-owp-fixture"]
+    entrypoint: ["la-cal-mock-server"]
     command:
       - --listen
       - ${RF_FM_SKILL_OWP_FIXTURE_LISTEN}
@@ -10,10 +10,10 @@ services:
       - /captures/owp.jsonl
       - --ready-file
       - /captures/owp-ready
+      - --service-id
+      - rf-fm-demod-skill
     volumes:
       - ${ARTIFACTS_DIR}:/captures:z
-      - ${WORKSPACE_DIR}:/workspace:z
-      - build-cache:/workspace/build
 
   rf-backend:
     image: ${SQUALL_RF_IMAGE}

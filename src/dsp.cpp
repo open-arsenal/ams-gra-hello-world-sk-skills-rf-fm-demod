@@ -121,6 +121,18 @@ float mean_square_power(std::span<const float> samples) {
   return sum_squares / static_cast<float>(samples.size());
 }
 
+double mean_square_power(std::span<const std::complex<float>> samples) {
+  if (samples.empty()) {
+    return 0.0;
+  }
+
+  double sum_squares = 0.0;
+  for (const auto sample : samples) {
+    sum_squares += static_cast<double>(std::norm(sample));
+  }
+  return sum_squares / static_cast<double>(samples.size());
+}
+
 bool energy_exceeds_threshold(std::span<const float> samples, float threshold) {
   return mean_square_power(samples) > threshold;
 }

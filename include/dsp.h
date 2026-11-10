@@ -65,6 +65,11 @@ decimate_average(std::span<const float> samples, std::size_t factor);
 /// Computes mean-square power for a real-valued sample window.
 [[nodiscard]] float mean_square_power(std::span<const float> samples);
 
+/// Computes mean-square power (`mean(|sample|^2)`) for a complex IQ sample
+/// window.
+[[nodiscard]] double
+mean_square_power(std::span<const std::complex<float>> samples);
+
 /// Returns true when the mean-square power of the sample window is greater than
 /// the threshold.
 [[nodiscard]] bool energy_exceeds_threshold(std::span<const float> samples,

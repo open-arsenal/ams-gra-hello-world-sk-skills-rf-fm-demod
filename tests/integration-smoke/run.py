@@ -308,6 +308,7 @@ def main() -> int:
         "RF_FM_SKILL_DEV_IMAGE",
         "SQUALL_RF_IMAGE",
         "SQUALL_COULOIR_IMAGE",
+        "LA_CAL_HARNESS_IMAGE",
     ]
     missing = [name for name in required_env if not os.environ.get(name)]
     if missing:
@@ -324,13 +325,6 @@ def main() -> int:
             workspace_dir,
             build_volume,
             "rf-fm-demod",
-        )
-        require_dev_binary(
-            runtime_cmd,
-            os.environ["RF_FM_SKILL_DEV_IMAGE"],
-            workspace_dir,
-            build_volume,
-            "rf-fm-demod-owp-fixture",
         )
         settings_env, rf_health_url, couloir_ready_url, ctrl_addr = smoke_settings(script_dir)
     except SmokeError as error:
@@ -356,6 +350,7 @@ def main() -> int:
         "RF_FM_SKILL_DEV_IMAGE": os.environ["RF_FM_SKILL_DEV_IMAGE"],
         "SQUALL_RF_IMAGE": os.environ["SQUALL_RF_IMAGE"],
         "SQUALL_COULOIR_IMAGE": os.environ["SQUALL_COULOIR_IMAGE"],
+        "LA_CAL_HARNESS_IMAGE": os.environ["LA_CAL_HARNESS_IMAGE"],
         "RF_FM_SKILL_RF_MEL_LIBRARY": str(provider_library),
     } | settings_env
     runner = Runner(script_dir, env)

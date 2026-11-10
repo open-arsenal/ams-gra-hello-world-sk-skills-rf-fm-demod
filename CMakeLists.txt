@@ -114,38 +114,11 @@ target_link_libraries(rf-fm-demod
 
 target_compile_features(rf-fm-demod PRIVATE cxx_std_20)
 
-add_executable(rf-fm-demod-owp-fixture
-    scripts/owp_fixture.cpp
-)
-
-target_link_libraries(rf-fm-demod-owp-fixture
-    PRIVATE
-        Boost::headers
-        Boost::system
-        nlohmann_json::nlohmann_json
-        rf_fm_demod_logging
-        rf_fm_demod_warnings
-)
-
-target_compile_features(rf-fm-demod-owp-fixture PRIVATE cxx_std_20)
-
 install(TARGETS rf-fm-demod RUNTIME DESTINATION bin)
 
 enable_testing()
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 find_package(GTest CONFIG REQUIRED)
-
-add_test(NAME owp_fixture_info_frame
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_owp_fixture_info.py
-        --fixture $<TARGET_FILE:rf-fm-demod-owp-fixture>
-)
-
-add_test(NAME owp_fixture_protocol_validation
-    COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_owp_fixture_protocol.py
-        --fixture $<TARGET_FILE:rf-fm-demod-owp-fixture>
-)
 
 add_executable(rf_mel_loader_smoke
     tests/rf_mel_loader_smoke.cpp
@@ -245,7 +218,6 @@ add_executable(fm_demod_test
     tests/test_c2.cpp
     tests/test_dsp.cpp
     tests/test_logging.cpp
-    tests/test_owp_fixture.cpp
     tests/test_runtime.cpp
 )
 

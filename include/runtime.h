@@ -139,7 +139,7 @@ struct AppConfig {
   /// OWP topic used for `ServiceStatus` publication.
   std::string service_status_topic;
 
-  /// Mean-square audio energy threshold required to register a detection.
+  /// Mean-square normalized IQ power threshold used by the runtime detector.
   double energy_threshold = 0.0;
 
   /// Maximum number of `SignalReport` messages published per second.
@@ -172,9 +172,16 @@ struct AppConfig {
   /// Resolved UCI service UUID used during operation.
   std::string service_uuid;
 
+  /// Per-run nonce incorporated into SignalReport and Signal UUIDv5 derivation
+  /// so runtime retries and restarts never reuse report identifiers.
+  std::string run_nonce;
+
   /// Returns the integer decimation factor from IQ samples to audio samples.
   [[nodiscard]] std::size_t decimation_factor() const;
 };
+
+/// Generates a unique per-run nonce for SignalReport UUIDv5 derivation.
+[[nodiscard]] std::string next_runtime_run_nonce() noexcept;
 
 /// Feeds `JobInterval` segments on a continuous loop until stopped.
 void feed_job_intervals(
@@ -234,20 +241,28 @@ private:
   std::optional<std::chrono::steady_clock::time_point> last_allowed_;
 };
 
-/// Returns true when `audio` exceeds `energy_threshold` and the limiter allows
-/// a report at `now`.
+/// Returns true when legacy audio energy exceeds `energy_threshold` and the
+/// limiter allows a report at `now`.
 [[nodiscard]] bool
 should_publish_detection(std::span<const float> audio, float energy_threshold,
                          RateLimiter &limiter,
                          std::chrono::steady_clock::time_point now);
 
-/// Publishes a detection report when audio energy and rate limiting permit it.
+/// Mutes `audio` in place when `iq_power` is non-finite or does not exceed
+/// `energy_threshold`, suppressing phase-discriminator hiss during noise-only
+/// reception. Returns true when `iq_power` exceeds `energy_threshold`.
+bool squelch_audio_if_below_threshold(std::span<float> audio, double iq_power,
+                                      double energy_threshold) noexcept;
+
+/// Publishes a detection report when energy and rate limiting permit it.
 ///
-/// Returns true when a report is published.
+/// Runtime supplies normalized IQ power; omitted power preserves the legacy
+/// audio-energy API. Returns true when a report is published.
 [[nodiscard]] bool publish_detection_if_allowed(
     std::span<const float> audio, const AppConfig &config, RateLimiter &limiter,
     std::chrono::steady_clock::time_point now, std::string_view timestamp,
-    c2::DataC2Client &c2_client, std::uint64_t &report_count);
+    c2::DataC2Client &c2_client, std::uint64_t &report_count,
+    std::optional<double> iq_power = std::nullopt);
 
 /// Returns the externally reported service state for current runtime readiness
 /// and failure state.
