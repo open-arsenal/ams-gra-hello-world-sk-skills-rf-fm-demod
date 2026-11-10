@@ -32,7 +32,7 @@ The executable streams raw signed 16-bit little-endian mono PCM to a connected T
 | `position_topic` | string | yes | none | OWP topic used for the `PositionReport` subscription. | Letters, digits, `_`, `-`, or `.` | `"mission.position-report"` |
 | `signal_topic` | string | yes | none | OWP topic used for `SignalReport` publication. | Letters, digits, `_`, `-`, or `.` | `"mission.signal-report"` |
 | `service_status_topic` | string | yes | none | OWP topic used for `ServiceStatus` publication. | Letters, digits, `_`, `-`, or `.` | `"mission.service-status"` |
-| `energy_threshold` | number | yes | none | Mean-square audio energy threshold required to publish a signal report. | Positive finite number | `0.125` |
+| `energy_threshold` | number | yes | none | Mean-square normalized IQ power (`I² + Q²`) threshold required to unmute audio squelch and publish a signal report. | Positive finite number | `0.001` |
 | `report_rate_limit_hz` | number | yes | none | Maximum number of `SignalReport` messages to publish per second. | Positive finite number | `2.0` |
 | `service_status_rate_hz` | number | yes | none | Number of `ServiceStatus` messages published per second. | Positive finite number | `1.0` |
 | `center_frequency_hz` | number | yes | none | RF center frequency reported for detections, in hertz. | Positive finite number | `106300000.0` |
@@ -60,7 +60,7 @@ Example:
   "position_topic": "mission.position-report",
   "signal_topic": "mission.signal-report",
   "service_status_topic": "mission.service-status",
-  "energy_threshold": 0.125,
+  "energy_threshold": 0.001,
   "report_rate_limit_hz": 2.0,
   "service_status_rate_hz": 1.0,
   "center_frequency_hz": 106300000.0,
@@ -173,6 +173,8 @@ The runtime opens separate OWP WebSocket sessions for `PositionReport` subscript
 | `SQUALL_MEL_REGISTRY` | `$(CI_REGISTRY)/$(HELLO_WORLD_SK_NAMESPACE)/sensors/squall` | Registry namespace for released Squall images (Squall is used as the first integration for demo purposes, but the skill is independent). |
 | `SQUALL_RF_IMAGE` | `$(SQUALL_MEL_REGISTRY)/rf:$(SQUALL_MEL_VERSION)` | Squall RF image used by the local compose-backed smoke test and CI image availability check. |
 | `SQUALL_COULOIR_IMAGE` | `$(SQUALL_MEL_REGISTRY)/couloir:$(SQUALL_MEL_VERSION)` | Squall Couloir image used by the local compose-backed smoke test and CI image availability check. |
+| `LA_CAL_HARNESS_VERSION` | project default | Shared `la-cal-harness` image version used by local smoke validation. |
+| `LA_CAL_HARNESS_IMAGE` | `$(CI_REGISTRY)/$(HELLO_WORLD_SK_NAMESPACE)/test/la-cal-harness:$(LA_CAL_HARNESS_VERSION)` | Shared `la-cal-harness` image providing `la-cal-mock-server` for the local compose-backed smoke test. |
 
 ## API documentation
 
@@ -180,13 +182,14 @@ The runtime opens separate OWP WebSocket sessions for `PositionReport` subscript
 
 ## Local smoke validation
 
-`make integration-gate` runs source-mounted build/test validation, validates the staged AMS GRA RF MEL shared library (e.g., MEL provider), and then runs `tests/integration-smoke/run.py`. The smoke runner requires these pre-staged local assets:
+`make integration-smoke` builds the builder image (validating the staged AMS GRA RF MEL shared library) and then runs `tests/integration-smoke/run.py`. The smoke runner requires these pre-staged local assets:
 
 - `vendor/libs/librf_mel.so`
 - `$(RF_FM_SKILL_DEV_IMAGE)`, defaulting to the local RF FM Demod dev image tag
 - the cached `$(BUILD_VOL)` build volume populated by `make dev-build`
 - `$(SQUALL_RF_IMAGE)`
 - `$(SQUALL_COULOIR_IMAGE)`
+- `$(LA_CAL_HARNESS_IMAGE)`
 
 The smoke runner does not pull images, download packages, or rebuild the runtime image. It starts a local OWP fixture, the Squall RF backend, Couloir, and the current RF FM Demod source build with host networking. The integration smoke config uses `[format_conversion] target_format = "complex_int16"` and a 32 kHz simulated tone that matches the RF FM Demod smoke config sample rate. Checked-in smoke configs provide fallback port values. `RF_FM_SKILL_*` and `SQUALL_*` environment variables override those fallback values in the smoke runner and runtime. The test passes after the OWP fixture captures at least one `ServiceStatus` and one `SignalReport` publication.
 

@@ -177,7 +177,7 @@ void run_runtime_once(const rf_fm_demod::runtime::AppConfig &config,
     std::uint64_t total_iq_samples = 0;
     std::uint64_t interval_iq_frames = 0;
     std::uint64_t interval_iq_samples = 0;
-    auto last_detection_debug_log = std::chrono::steady_clock::now();
+    auto last_detection_log = std::chrono::steady_clock::now();
 
     while (!runtime_failure.has_error()) {
       const auto timeout = !logged_first_iq_frame ? std::chrono::seconds{30}
@@ -218,9 +218,15 @@ void run_runtime_once(const rf_fm_demod::runtime::AppConfig &config,
       }
 
       const auto iq = rf_fm_demod::runtime::mel_complex_to_float(frame.data);
+      // Measure received RF power BEFORE the phase-only FM discriminator.
+      // Hiss can have more audio energy than a clean, strong FM signal.
+      const auto iq_power = rf_fm_demod::dsp::mean_square_power(iq);
       const auto demodulated = demodulator.demodulate(iq);
-      const auto audio = audio_decimator.process(demodulated);
+      auto audio = audio_decimator.process(demodulated);
       const auto audio_power = rf_fm_demod::dsp::mean_square_power(audio);
+      const auto signal_present =
+          rf_fm_demod::runtime::squelch_audio_if_below_threshold(
+              audio, iq_power, config.energy_threshold);
       const auto pcm = rf_fm_demod::runtime::float_audio_to_s16le(audio);
       audio_sink.write(pcm);
 
@@ -228,21 +234,23 @@ void run_runtime_once(const rf_fm_demod::runtime::AppConfig &config,
       const auto timestamp = rf_fm_demod::runtime::current_utc_timestamp();
       const auto published = rf_fm_demod::runtime::publish_detection_if_allowed(
           audio, config, report_limiter, publish_time, timestamp, *c2_client,
-          report_count);
+          report_count, iq_power);
       runtime_failure.rethrow_if_set();
       if (published) {
         spdlog::info("Published SignalReport count={} topic={} "
-                     "frequency_hz={} audio_power={} threshold={} "
+                     "frequency_hz={} iq_power={} audio_power={} threshold={} "
                      "system_id={} service_id={}",
                      report_count, config.signal_topic,
-                     config.center_frequency_hz, audio_power,
+                     config.center_frequency_hz, iq_power, audio_power,
                      config.energy_threshold, config.system_uuid,
                      config.service_uuid);
-      } else if (publish_time - last_detection_debug_log >= iq_log_interval) {
-        spdlog::debug("SignalReport not published: audio_power={} threshold={} "
-                      "report_count={}",
-                      audio_power, config.energy_threshold, report_count);
-        last_detection_debug_log = publish_time;
+      }
+      if (publish_time - last_detection_log >= iq_log_interval) {
+        spdlog::debug("RF gate: iq_power={} threshold={} signal_present={} "
+                      "audio_power={} report_count={}",
+                      iq_power, config.energy_threshold, signal_present,
+                      audio_power, report_count);
+        last_detection_log = publish_time;
       }
     }
     runtime_failure.rethrow_if_set();
@@ -281,7 +289,7 @@ int main(int argc, const char *const argv[]) {
 
     const auto config_path =
         rf_fm_demod::runtime::parse_config_path(argc, argv);
-    const auto config = rf_fm_demod::runtime::load_config(config_path);
+    auto config = rf_fm_demod::runtime::load_config(config_path);
 
     spdlog::info("MissionID: {} ({})", config.mission_uuid,
                  config.mission_name);
@@ -291,6 +299,7 @@ int main(int argc, const char *const argv[]) {
     std::uint64_t report_count = 0;
     for (;;) {
       try {
+        config.run_nonce = rf_fm_demod::runtime::next_runtime_run_nonce();
         run_runtime_once(config, report_count);
       } catch (const rf_fm_demod::runtime::RfMelFatalStartupError &error) {
         spdlog::error("fatal RF MEL startup error: {}", error.what());

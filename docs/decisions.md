@@ -72,7 +72,7 @@ The runtime relies entirely on the MEL registry `config` strings to provide a lo
 
 ## UCI UUID resolution and generation
 
-The runtime generates UCI `MissionID`, `SystemID`, and `ServiceID` UUIDs deterministically using RFC 4122 Version 5 (Name-based, SHA-1). Base identifiers are derived from a platform namespace UUID and the mission/system/service names. `RF_FM_SKILL_MISSION_NAME` overrides the configured mission name for deployments that need a mission-specific `ServiceStatus` header. Dynamic message identifiers (e.g., `SignalReportID`) use the `ServiceID` as the namespace and a sequence string. This strategy produces mathematically sound, compliant UUIDs that establish visible hierarchy in debug logs without requiring manual UUID string configuration or manipulation.
+The runtime generates UCI `MissionID`, `SystemID`, and `ServiceID` UUIDs deterministically using RFC 4122 Version 5 (Name-based, SHA-1). Base identifiers are derived from a platform namespace UUID and the mission/system/service names. `RF_FM_SKILL_MISSION_NAME` overrides the configured mission name for deployments that need a mission-specific `ServiceStatus` header. Dynamic message identifiers (e.g., `SignalReportID` and `SignalID`) use the `ServiceID` as the namespace and incorporate a per-run nonce, detection timestamp, and sequence counter so retries and restarts do not reuse identifiers. This strategy produces mathematically sound, compliant UUIDs that establish visible hierarchy in debug logs without requiring manual UUID string configuration or manipulation.
 
 ## ServiceStatus model identity
 
@@ -80,7 +80,7 @@ The runtime uses `service_name` as the descriptive label on `ServiceStatus.Messa
 
 ## Self-contained integration smoke validation
 
-Squall RF validation is separate from foundational source validation. The MEL integration target runs a compose-backed smoke test with the current RF FM Demod source build, released Squall RF image, released Couloir image, and an OWP fixture from the same source build. MEL integration validation requires these images and `vendor/libs/librf_mel.so` to be pre-staged and performs no local image pulls or package downloads. CI downloads and validates the AMS GRA RF MEL shared library (e.g., MEL provider) during builder-image creation, verifies the configured Squall RF and Couloir image references, and runs a runtime image packaging smoke check, but it does not launch the compose-backed smoke stack. The smoke harness uses checked-in configs with integration-ready fallback values and passes non-empty `RF_FM_SKILL_*` environment overrides through compose.
+Squall RF validation is separate from foundational source validation. The MEL integration target runs a compose-backed smoke test with the current RF FM Demod source build, released Squall RF image, released Couloir image, and `la-cal-mock-server` from the configured `la-cal-harness` image. MEL integration validation requires these images and `vendor/libs/librf_mel.so` to be pre-staged and performs no local image pulls or package downloads. CI downloads and validates the AMS GRA RF MEL shared library (e.g., MEL provider) during builder-image creation, verifies the configured Squall RF and Couloir image references, and runs a runtime image packaging smoke check, but it does not launch the compose-backed smoke stack. The smoke harness uses checked-in configs with integration-ready fallback values and passes non-empty `RF_FM_SKILL_*` environment overrides through compose.
 
 ## API documentation generation
 

@@ -378,6 +378,12 @@ TEST(EnergyDetectionTest,
   EXPECT_NEAR(mean_square_power(samples), 2.5F, kTolerance);
   EXPECT_FALSE(energy_exceeds_threshold(samples, 2.5F));
   EXPECT_TRUE(energy_exceeds_threshold(samples, 2.49F));
+
+  const std::vector<std::complex<float>> complex_samples{
+      {0.5F, 0.5F}, {-0.5F, -0.5F}, {1.0F, 0.0F}, {0.0F, -1.0F}};
+  EXPECT_NEAR(mean_square_power(complex_samples), 0.75, 1.0e-9);
+  EXPECT_DOUBLE_EQ(mean_square_power(std::span<const std::complex<float>>{}),
+                   0.0);
 }
 
 TEST(RealIqFixtureTest, DemodulatesBoundedPrefixFromSignedInt16Capture) {

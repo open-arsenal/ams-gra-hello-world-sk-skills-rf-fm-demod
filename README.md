@@ -8,7 +8,7 @@ RF FM Demod is a C++ reference implementation for FM demodulation over IQ sample
 - A C++20 toolchain, Python 3, CMake, Ninja, vcpkg, Boost, nlohmann-json, and GoogleTest for direct host builds.
 - `ffplay` for local raw PCM audio playback.
 - AMS GRA RF MEL shared library staged as `vendor/libs/librf_mel.so` for MEL integration validation and image builds.
-- Squall RF and Couloir container images staged locally for `make integration-gate` smoke validation.
+- Squall RF, Couloir, and LA-CAL Harness container images staged locally for `make integration-smoke` smoke validation.
 - A reachable RF MEL Couloir control target for runtime operation.
 
 The container targets install the C++ build dependencies in the builder image. Runtime deployments provide a MEL provider (such as Squall, which serves as the first integration used for the demo, though the skill operates independently of any specific integration via the MEL IDD) `librf_mel.so` at the path named by the RF MEL registry. The runtime passes the configured opaque `config` path from the registry to the RF MEL factory. RF FM Demod receives IQ samples through the RF MEL `ComplexINT16` callback path; direct UDP IQ ingest is unsupported.
@@ -32,7 +32,7 @@ make validate-rf-mel
 
 ### Validation assets
 
-`make gate-fast` and `make gate` run source-mounted build/test checks without requiring implementation-specific artifacts. `make integration-gate` additionally validates the staged AMS GRA RF MEL shared library (e.g., MEL provider) and runs the compose-backed integration smoke test, so the Squall RF and Couloir images (matching the configured `SQUALL_MEL_VERSION`) must already exist in the local container image store. Local validation does not download package files or pull container images.
+`make gate-fast` and `make gate` run source-mounted build/test checks without requiring implementation-specific artifacts. `make integration-smoke` additionally validates the staged AMS GRA RF MEL shared library (e.g., MEL provider) and runs the compose-backed integration smoke test, so the Squall RF and Couloir images (matching the configured `SQUALL_MEL_VERSION`) and the LA-CAL Harness image (`LA_CAL_HARNESS_IMAGE`) must already exist in the local container image store. Local validation does not download package files or pull container images.
 
 CI resolves Squall under `${HELLO_WORLD_SK_NAMESPACE}/sensors/squall` by default. Each native builder-image build downloads `libsquall_rf_mel-${SQUALL_MEL_VERSION}-el10-${ARCH}.so` from that project's generic package registry into `vendor/libs/librf_mel.so`. Runtime builds require Squall RF and Couloir images from `${CI_REGISTRY}` under the same project path, using the same `SQUALL_MEL_VERSION` tag for both amd64 and arm64. See [CI variables](docs/configuration.md#ci-variables) for project, registry, and image overrides.
 
@@ -82,7 +82,7 @@ Create a config file:
   "position_topic": "mission.position-report",
   "signal_topic": "mission.signal-report",
   "service_status_topic": "mission.service-status",
-  "energy_threshold": 0.125,
+  "energy_threshold": 0.001,
   "report_rate_limit_hz": 2.0,
   "service_status_rate_hz": 1.0,
   "center_frequency_hz": 106300000.0,
@@ -145,7 +145,7 @@ flowchart TD
     Runtime --> DSP[RF FM Demod DSP Core]
     DSP --> PCM[S16_LE Mono PCM]
     PCM -->|configured TCP port| ffplay[host ffplay]
-    Runtime --> Detect[Energy Detection and Rate Limit]
+    Runtime --> Detect[IQ Power Detection, Audio Squelch, and Rate Limit]
     OWP[UCI/OWP WebSocket Server] -->|PositionReport| C2[C2 Client Library]
     Detect -->|SignalReport| C2
     C2 -->|SignalReport| OWP
@@ -161,7 +161,7 @@ See [docs/architecture.md](docs/architecture.md) for current component details a
 - C++20 DSP library
 - Stateful quadrature FM demodulation over `std::complex<float>` IQ samples
 - Stateful average decimation for streaming audio output
-- Mean-square energy detection
+- Pre-discriminator mean-square IQ power detection and audio squelch
 - Rate-limited `SignalReport` publication for threshold-triggered detections
 - UCI/OWP WebSocket client library for `PositionReport` subscription and `SignalReport` publication
 - Minimal and RF-enriched UCI `SignalReport` JSON builders
@@ -185,6 +185,10 @@ See [docs/configuration.md](docs/configuration.md) for details.
 - [docs/decisions.md](docs/decisions.md)
 
 Generate API documentation locally with `make host-docs` or `make dev-docs`; HTML output is written under `docs/api/`.
+
+## Contributing
+
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the local verification workflow, code style guidelines, and merge request requirements.
 
 ## License
 

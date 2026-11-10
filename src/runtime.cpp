@@ -440,6 +440,28 @@ std::size_t AppConfig::decimation_factor() const {
   return static_cast<std::size_t>(iq_sample_rate_hz / audio_sample_rate_hz);
 }
 
+std::string next_runtime_run_nonce() noexcept {
+  static std::atomic<std::uint64_t> run_seq{1U};
+  const std::uint64_t seq = run_seq.fetch_add(1U, std::memory_order_relaxed);
+  const auto sys_ns = static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::system_clock::now().time_since_epoch())
+          .count());
+  const auto steady_ns = static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+  std::uint64_t z = seq * 0x9E3779B97F4A7C15ULL + (sys_ns ^ steady_ns);
+  z = (z ^ (z >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+  z = (z ^ (z >> 27U)) * 0x94D049BB133111EBULL;
+  const std::uint64_t mixed = (z ^ (z >> 31U)) ^ (seq << 32U);
+
+  std::ostringstream out;
+  out << std::hex << std::setw(16) << std::setfill('0') << mixed << '-'
+      << std::dec << seq;
+  return out.str();
+}
+
 std::filesystem::path parse_config_path(int argc, const char *const argv[]) {
   if (argc != 3 || std::string(argv[1]) != "--config" ||
       std::string(argv[2]).empty()) {
@@ -502,6 +524,7 @@ AppConfig load_config(const std::filesystem::path &path) {
         .mission_uuid = "",
         .system_uuid = "",
         .service_uuid = "",
+        .run_nonce = "",
     };
     apply_string_env_override(config.owp_uri, "RF_FM_SKILL_OWP_URI", "owp_uri");
     apply_port_env_override_to_owp_uri(config.owp_uri, "RF_FM_SKILL_OWP_PORT");
@@ -545,6 +568,7 @@ AppConfig load_config(const std::filesystem::path &path) {
     config.system_uuid = boost::uuids::to_string(name_gen(config.system_name));
     config.service_uuid = boost::uuids::to_string(
         name_gen(config.system_name + ".service." + config.service_name));
+    config.run_nonce = next_runtime_run_nonce();
 
     return config;
   } catch (const nlohmann::json::exception &error) {
@@ -580,14 +604,31 @@ bool should_publish_detection(std::span<const float> audio,
          limiter.allow(now);
 }
 
+bool squelch_audio_if_below_threshold(std::span<float> audio,
+                                      const double iq_power,
+                                      const double energy_threshold) noexcept {
+  if (std::isfinite(iq_power) && iq_power > energy_threshold) {
+    return true;
+  }
+  std::fill(audio.begin(), audio.end(), 0.0F);
+  return false;
+}
+
 bool publish_detection_if_allowed(std::span<const float> audio,
                                   const AppConfig &config, RateLimiter &limiter,
                                   std::chrono::steady_clock::time_point now,
                                   std::string_view timestamp,
                                   c2::DataC2Client &c2_client,
-                                  std::uint64_t &report_count) {
-  if (!should_publish_detection(
-          audio, static_cast<float>(config.energy_threshold), limiter, now)) {
+                                  std::uint64_t &report_count,
+                                  const std::optional<double> iq_power) {
+  const bool allowed =
+      iq_power.has_value()
+          ? (std::isfinite(*iq_power) && *iq_power > config.energy_threshold &&
+             limiter.allow(now))
+          : should_publish_detection(
+                audio, static_cast<float>(config.energy_threshold), limiter,
+                now);
+  if (!allowed) {
     return false;
   }
 
@@ -597,10 +638,13 @@ bool publish_detection_if_allowed(std::span<const float> audio,
   const auto svc_uuid = string_gen(config.service_uuid);
   boost::uuids::name_generator_sha1 name_gen(svc_uuid);
 
-  const auto signal_report_uuid = boost::uuids::to_string(
-      name_gen("SignalReport." + std::to_string(report_count)));
-  const auto signal_uuid = boost::uuids::to_string(
-      name_gen("Signal." + std::to_string(report_count)));
+  const std::string suffix =
+      (config.run_nonce.empty() ? std::string{} : config.run_nonce + ".") +
+      std::string{timestamp} + "." + std::to_string(report_count);
+  const auto signal_report_uuid =
+      boost::uuids::to_string(name_gen("SignalReport." + suffix));
+  const auto signal_uuid =
+      boost::uuids::to_string(name_gen("Signal." + suffix));
 
   const auto signal_report = c2::make_signal_report(
       config.mission_uuid, config.mission_name, config.system_uuid,

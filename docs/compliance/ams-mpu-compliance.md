@@ -83,5 +83,5 @@ The following table assesses `rf-fm-demod` against the specific `GRA-MPU` requir
 
 ## 5. Verification & Validation
 * **Verification Method**: Test / Analysis
-* **Test Procedures**: Verification is handled via unit tests and an integration-gate (`make integration-gate`) utilizing compose-backed fixtures to trace data directly from the RF MEL to OWP publication, including audio generation validation against a golden PCM fixture.
+* **Test Procedures**: Verification is handled via unit tests and an integration smoke test (`make integration-smoke`) utilizing compose-backed fixtures to trace data directly from the RF MEL to OWP publication, including audio generation validation against a golden PCM fixture.
 * **Results**: Assessed automatically during pipeline execution. Generated SBOM and license artifacts prove software composition.

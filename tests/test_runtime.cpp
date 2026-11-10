@@ -58,6 +58,7 @@ using rf_fm_demod::runtime::RuntimeFailure;
 using rf_fm_demod::runtime::RxEndpointQueueBinding;
 using rf_fm_demod::runtime::service_status_state;
 using rf_fm_demod::runtime::should_publish_detection;
+using rf_fm_demod::runtime::squelch_audio_if_below_threshold;
 using rf_fm_demod::runtime::ThreadSafeIqQueue;
 
 constexpr float kTolerance = 1.0e-6F;
@@ -215,7 +216,8 @@ rf_fm_demod::runtime::AppConfig valid_app_config() {
           .system_uuid = uuid_v5_string(kTestNamespaceUuid, kTestSystemName),
           .service_uuid = uuid_v5_string(
               kTestNamespaceUuid, std::string{kTestSystemName} + ".service." +
-                                      std::string{kTestServiceName})};
+                                      std::string{kTestServiceName}),
+          .run_nonce = rf_fm_demod::runtime::next_runtime_run_nonce()};
 }
 
 class FakeC2Client final : public rf_fm_demod::c2::DataC2Client {
@@ -1109,12 +1111,15 @@ TEST(DetectionPublishingTest,
   ASSERT_EQ(c2_client.published_reports.size(), 1U);
   const auto &report =
       c2_client.published_reports[0].at("SignalReport").at("MessageData");
-  EXPECT_EQ(report.at("SignalReportID").at("UUID").get<std::string>(),
-            uuid_v5_string(config.service_uuid, "SignalReport.1"));
+  const std::string expected_suffix =
+      config.run_nonce + ".2026-01-01T00:00:01Z.1";
+  EXPECT_EQ(
+      report.at("SignalReportID").at("UUID").get<std::string>(),
+      uuid_v5_string(config.service_uuid, "SignalReport." + expected_suffix));
 
   const auto &signal = report.at("Signal").at(0);
   EXPECT_EQ(signal.at("SignalID").at("UUID").get<std::string>(),
-            uuid_v5_string(config.service_uuid, "Signal.1"));
+            uuid_v5_string(config.service_uuid, "Signal." + expected_suffix));
   EXPECT_DOUBLE_EQ(signal.at("Parametrics")
                        .at("Frequency")
                        .at("FrequencyAverage")
@@ -1123,6 +1128,97 @@ TEST(DetectionPublishingTest,
   EXPECT_EQ(
       signal.at("CollectorKinematics").at(0).at("Timestamp").get<std::string>(),
       "2026-01-01T00:00:00Z");
+}
+
+TEST(DetectionPublishingTest,
+     RejectsLowPowerPhaseNoiseAndAcceptsHighPowerLowDeviationFmCarrier) {
+  auto config = valid_app_config();
+  config.energy_threshold = 0.001;
+  RateLimiter limiter{config.report_rate_limit_hz};
+  FakeC2Client c2_client{nlohmann::json::parse(kPositionReport)};
+  const auto start = std::chrono::steady_clock::time_point{};
+  std::uint64_t report_count = 0;
+
+  // 1. Out-of-sphere low-amplitude phase noise (200 LSB ~ 0.0061 magnitude,
+  // iq_power ~ 0.000037 << 0.001, but +/- pi/2 phase jumps produce
+  // demodulated audio_power = 0.25 >> 0.001).
+  using Complex16 = ams::iface::rfmel::MELComplex<int16_t>;
+  std::vector<Complex16> noise_raw{
+      Complex16{200, 0},  Complex16{0, 200},  Complex16{-200, 0},
+      Complex16{0, -200}, Complex16{200, 0},  Complex16{0, 200},
+      Complex16{-200, 0}, Complex16{0, -200},
+  };
+  const auto noise_iq = mel_complex_to_float(noise_raw);
+  const auto noise_iq_power = rf_fm_demod::dsp::mean_square_power(noise_iq);
+  rf_fm_demod::dsp::Demodulator noise_demod;
+  auto noise_audio = noise_demod.demodulate(noise_iq);
+  EXPECT_GT(rf_fm_demod::dsp::mean_square_power(noise_audio), 0.2F);
+
+  // Verify detection gating rejects unsquelched high-energy hiss when IQ power
+  // is below, equal to, or non-finite relative to energy_threshold.
+  EXPECT_FALSE(publish_detection_if_allowed(noise_audio, config, limiter, start,
+                                            "2026-01-01T00:00:01Z", c2_client,
+                                            report_count, noise_iq_power));
+  EXPECT_FALSE(publish_detection_if_allowed(
+      noise_audio, config, limiter, start, "2026-01-01T00:00:01Z", c2_client,
+      report_count, config.energy_threshold));
+  EXPECT_FALSE(publish_detection_if_allowed(
+      noise_audio, config, limiter, start, "2026-01-01T00:00:01Z", c2_client,
+      report_count, std::numeric_limits<double>::quiet_NaN()));
+  EXPECT_FALSE(publish_detection_if_allowed(
+      noise_audio, config, limiter, start, "2026-01-01T00:00:01Z", c2_client,
+      report_count, std::numeric_limits<double>::infinity()));
+  EXPECT_EQ(report_count, 0U);
+  EXPECT_TRUE(c2_client.published_reports.empty());
+
+  // Verify audio squelch mutes in place when IQ power is equal to, non-finite,
+  // or below energy_threshold.
+  auto boundary_audio = noise_audio;
+  EXPECT_FALSE(squelch_audio_if_below_threshold(
+      boundary_audio, config.energy_threshold, config.energy_threshold));
+  EXPECT_FLOAT_EQ(rf_fm_demod::dsp::mean_square_power(boundary_audio), 0.0F);
+
+  auto nan_audio = noise_audio;
+  EXPECT_FALSE(squelch_audio_if_below_threshold(
+      nan_audio, std::numeric_limits<double>::quiet_NaN(),
+      config.energy_threshold));
+  EXPECT_FLOAT_EQ(rf_fm_demod::dsp::mean_square_power(nan_audio), 0.0F);
+
+  auto inf_audio = noise_audio;
+  EXPECT_FALSE(squelch_audio_if_below_threshold(
+      inf_audio, std::numeric_limits<double>::infinity(),
+      config.energy_threshold));
+  EXPECT_FLOAT_EQ(rf_fm_demod::dsp::mean_square_power(inf_audio), 0.0F);
+
+  EXPECT_FALSE(squelch_audio_if_below_threshold(noise_audio, noise_iq_power,
+                                                config.energy_threshold));
+  EXPECT_FLOAT_EQ(rf_fm_demod::dsp::mean_square_power(noise_audio), 0.0F);
+
+  // 2. In-sphere strong FM carrier (22937 LSB ~ 0.70 magnitude,
+  // iq_power ~ 0.49 >> 0.001, with quiet speech deviation producing
+  // demodulated audio_power ~ 0.0002 << 0.001).
+  std::vector<ams::iface::rfmel::MELComplex<int16_t>> carrier_raw;
+  double phase = 0.0;
+  for (int i = 0; i < 64; ++i) {
+    carrier_raw.emplace_back(
+        static_cast<int16_t>(std::lround(22937.0 * std::cos(phase))),
+        static_cast<int16_t>(std::lround(22937.0 * std::sin(phase))));
+    phase += 0.015 * std::numbers::pi;
+  }
+  const auto carrier_iq = mel_complex_to_float(carrier_raw);
+  const auto carrier_iq_power = rf_fm_demod::dsp::mean_square_power(carrier_iq);
+  rf_fm_demod::dsp::Demodulator carrier_demod;
+  auto carrier_audio = carrier_demod.demodulate(carrier_iq);
+  EXPECT_LT(rf_fm_demod::dsp::mean_square_power(carrier_audio),
+            static_cast<float>(config.energy_threshold));
+  EXPECT_TRUE(squelch_audio_if_below_threshold(carrier_audio, carrier_iq_power,
+                                               config.energy_threshold));
+  EXPECT_GT(rf_fm_demod::dsp::mean_square_power(carrier_audio), 0.0F);
+
+  EXPECT_TRUE(publish_detection_if_allowed(
+      carrier_audio, config, limiter, start, "2026-01-01T00:00:01Z", c2_client,
+      report_count, carrier_iq_power));
+  EXPECT_EQ(report_count, 1U);
 }
 
 TEST(DetectionPublishingTest,
@@ -1160,8 +1256,49 @@ TEST(DetectionPublishingTest,
                         .get<std::string>();
 
   EXPECT_NE(id1, id2);
-  EXPECT_EQ(id1, uuid_v5_string(config.service_uuid, "SignalReport.1"));
-  EXPECT_EQ(id2, uuid_v5_string(config.service_uuid, "SignalReport.2"));
+  EXPECT_EQ(id1, uuid_v5_string(config.service_uuid,
+                                "SignalReport." + config.run_nonce +
+                                    ".2026-01-01T00:00:01Z.1"));
+  EXPECT_EQ(id2, uuid_v5_string(config.service_uuid,
+                                "SignalReport." + config.run_nonce +
+                                    ".2026-01-01T00:00:02Z.2"));
+}
+
+TEST(DetectionPublishingTest,
+     GeneratesDistinctSignalReportIdentifiersAcrossRuntimeRestarts) {
+  const auto config_run1 = valid_app_config();
+  const auto config_run2 = valid_app_config();
+  ASSERT_EQ(config_run1.service_uuid, config_run2.service_uuid);
+  ASSERT_NE(config_run1.run_nonce, config_run2.run_nonce);
+
+  FakeC2Client c2_run1{nlohmann::json::parse(kPositionReport)};
+  FakeC2Client c2_run2{nlohmann::json::parse(kPositionReport)};
+  const auto start = std::chrono::steady_clock::time_point{};
+  const std::vector<float> loud{1.0F, -1.0F};
+
+  // Both runs start with report_count = 0 and publish at the same timestamp
+  std::uint64_t report_count_run1 = 0;
+  RateLimiter limiter1{config_run1.report_rate_limit_hz};
+  ASSERT_TRUE(publish_detection_if_allowed(loud, config_run1, limiter1, start,
+                                           "2026-01-01T00:00:01Z", c2_run1,
+                                           report_count_run1));
+
+  std::uint64_t report_count_run2 = 0;
+  RateLimiter limiter2{config_run2.report_rate_limit_hz};
+  ASSERT_TRUE(publish_detection_if_allowed(loud, config_run2, limiter2, start,
+                                           "2026-01-01T00:00:01Z", c2_run2,
+                                           report_count_run2));
+
+  const auto &msg1 =
+      c2_run1.published_reports.at(0).at("SignalReport").at("MessageData");
+  const auto &msg2 =
+      c2_run2.published_reports.at(0).at("SignalReport").at("MessageData");
+
+  EXPECT_NE(msg1.at("SignalReportID").at("UUID").get<std::string>(),
+            msg2.at("SignalReportID").at("UUID").get<std::string>());
+  EXPECT_NE(
+      msg1.at("Signal").at(0).at("SignalID").at("UUID").get<std::string>(),
+      msg2.at("Signal").at(0).at("SignalID").at("UUID").get<std::string>());
 }
 
 TEST(AudioConversionTest, StatefulDecimatorCarriesTailAcrossBlocks) {

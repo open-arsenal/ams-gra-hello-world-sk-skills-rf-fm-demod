@@ -16,7 +16,7 @@ flowchart TD
     DEMOD --> DEC[Stateful Average Decimator]
     DEC --> PCM[S16_LE Mono PCM]
     PCM -->|configured TCP port| ffplay[host ffplay]
-    DEC --> DETECT[Energy Detection and Rate Limit]
+    CONV --> DETECT[IQ Power Detection, Audio Squelch, and Rate Limit]
 
     Runtime --> C2Thread[C2 Receive Thread]
     Runtime --> StatusThread[ServiceStatus Thread]
@@ -48,13 +48,12 @@ Runtime processing uses this flow for each received frame:
 1. The registered `ProductRxEndpoint` callback receives a frame of signed 16-bit complex pairs.
 2. Unrecognized payloads are dropped; valid `MELComplex<int16_t>` frames are copied and pushed to a thread-safe queue.
 3. The main thread pops `IqFrame` objects from the queue.
-4. Convert `MELComplex<int16_t>` pairs to normalized `std::complex<float>` samples.
+4. Convert `MELComplex<int16_t>` pairs to normalized `std::complex<float>` samples and compute mean-square normalized IQ power (`I² + Q²`) across the frame.
 5. Run the stateful quadrature demodulator.
 6. Run the stateful average decimator using the configured IQ-to-audio sample-rate ratio.
-7. Convert normalized float audio to S16_LE PCM bytes.
-8. Write PCM bytes to the connected audio TCP client.
-9. Compute mean-square audio energy for the decimated audio window.
-10. When energy exceeds the configured threshold and the report rate limit allows publication, build and publish a UCI `SignalReport`.
+7. Compute mean-square audio energy for the decimated audio window for diagnostic logging, and squelch (mute) the audio window when normalized IQ power does not exceed `energy_threshold`.
+8. Convert normalized float audio to S16_LE PCM bytes and write them to the connected audio TCP client.
+9. When normalized IQ power exceeds the configured `energy_threshold` and the report rate limit allows publication, build and publish a UCI `SignalReport`.
 
 Diagnostics, retry warnings, and fatal startup errors are written to standard error. Raw audio is written only to the configured audio output TCP port, which can be consumed by `ffplay`.
 
@@ -80,7 +79,7 @@ Because callback invocation is controlled by the RF MEL provider and may be asyn
 
 ### Detection and reporting
 
-The runtime applies mean-square energy detection to each decimated audio block. A report is eligible only when the block power is strictly greater than `energy_threshold`. `report_rate_limit_hz` limits the maximum publication rate; the first detection is publishable immediately, and later detections must satisfy the configured minimum interval.
+The runtime applies mean-square power detection to each normalized complex IQ frame (`mean((I / 32768)² + (Q / 32768)²)` before the phase-difference FM discriminator). When a frame's normalized IQ power does not exceed `energy_threshold`, the runtime squelches (zeroes) the decimated audio window to suppress phase-discriminator hiss and withholds `SignalReport` publication. A report is eligible only when the frame's normalized IQ power is strictly greater than `energy_threshold`. `report_rate_limit_hz` limits the maximum publication rate; the first detection is publishable immediately, and later detections must satisfy the configured minimum interval.
 
 Published reports include:
 
@@ -118,6 +117,6 @@ Foundational source build and validation targets compile and test the RF FM Demo
 
 The runtime is built without linking against the AMS GRA RF MEL shared library (e.g., MEL provider). Runtime deployments provide `librf_mel.so` at the path named by `config/rf_mel_registry.json`; the default container path is `/usr/lib64/librf_mel.so`. The AMS GRA interfaces and libraries (`mel`, `rfmel`, `math`, `vita`) are retrieved from their respective authoritative repositories ([interfaces/rf-mel](https://gitlab.com/open-arsenal/ams-gra/hello-world-sk/interfaces/rf-mel), [interfaces/ir-mel](https://gitlab.com/open-arsenal/ams-gra/hello-world-sk/interfaces/ir-mel), [libraries/ams-math](https://gitlab.com/open-arsenal/ams-gra/hello-world-sk/libraries/ams-math), and [libraries/ams-vita](https://gitlab.com/open-arsenal/ams-gra/hello-world-sk/libraries/ams-vita)) and built alongside the project.
 
-The MEL integration validation target runs a compose-backed smoke test. The smoke test starts the current source build from the dev build volume, the configured Squall RF image, the configured Couloir image, and an OWP fixture from the same source build. It passes only after the fixture captures at least one `ServiceStatus` and one `SignalReport`, which proves `ComplexINT16` IQ samples flowed through DSP, detection, and OWP publication.
+The MEL integration validation target runs a compose-backed smoke test. The smoke test starts the current source build from the dev build volume, the configured Squall RF image, the configured Couloir image, and `la-cal-mock-server` from the configured `la-cal-harness` image. It passes only after the fixture captures at least one `ServiceStatus` and one `SignalReport`, which proves `ComplexINT16` IQ samples flowed through DSP, detection, and OWP publication.
 
 CI downloads and validates `vendor/libs/librf_mel.so` during builder-image creation. Runtime image packaging verifies the configured Squall RF and Couloir image references are available and runs a packaging smoke check against the built image, but CI does not start the compose-backed smoke stack or dependent services. CI also scans runtime and builder images and publishes generated Doxygen API docs from the audit job.
