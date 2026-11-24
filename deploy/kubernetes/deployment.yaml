@@ -1,0 +1,74 @@
+# Option B deployment: hostNetwork + nodeSelector pins this pod to the same node
+# as the rest of the AMS GRA stack (Squall, Sleet, Supercell) so that all
+# localhost addresses in provider.json and default.json resolve correctly.
+#
+# Label the target node before applying:
+#   kubectl label node <node-name> ams-gra/sensor-node=true
+#
+# HITL variant: override args to use the 95.3 MHz config:
+#   kubectl set args deployment/rf-fm-demod -- --config /etc/rf-fm-demod/hitl-95_3.json
+# or patch spec.template.spec.containers[0].args in a separate manifest.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rf-fm-demod
+  labels:
+    app: rf-fm-demod
+    app.kubernetes.io/name: rf-fm-demod
+    app.kubernetes.io/part-of: ams-gra
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rf-fm-demod
+  template:
+    metadata:
+      labels:
+        app: rf-fm-demod
+        app.kubernetes.io/name: rf-fm-demod
+        app.kubernetes.io/part-of: ams-gra
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        runAsNonRoot: true
+      containers:
+      - name: rf-fm-demod
+        image: registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/skills/rf-fm-demod:v2026.06.01
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: RF_FM_SKILL_OWP_PORT
+          value: "21402"
+        - name: RF_FM_SKILL_MISSION_NAME
+          value: "mission"
+        - name: RF_FM_SKILL_LOG_LEVEL
+          value: "info"
+        ports:
+          # Audio TCP listener. With hostNetwork this is bound on the node directly;
+          # the port declaration is informational and for tooling visibility.
+        - name: audio-tcp
+          containerPort: 21602
+          protocol: TCP
+        volumeMounts:
+        - name: config
+          mountPath: /etc/rf-fm-demod/config.json
+          subPath: default.json
+          readOnly: true
+        - name: config
+          mountPath: /etc/rf-fm-demod/hitl-95_3.json
+          subPath: hitl-95_3.json
+          readOnly: true
+        - name: config
+          mountPath: /etc/rf-fm-demod/provider.json
+          subPath: provider.json
+          readOnly: true
+        - name: config
+          mountPath: /etc/rf-fm-demod/rf_mel_registry.json
+          subPath: rf_mel_registry.json
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: rf-fm-demod-config
