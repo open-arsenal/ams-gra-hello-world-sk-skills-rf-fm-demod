@@ -26,6 +26,7 @@
 #include <dlfcn.h>
 
 #include <algorithm>
+#include <arpa/inet.h>
 #include <array>
 #include <cerrno>
 #include <charconv>
@@ -57,6 +58,10 @@ namespace {
 
 constexpr float kInt16Scale = 32'768.0F;
 constexpr std::array<std::size_t, 4U> kUuidHyphenPositions{8U, 13U, 18U, 23U};
+
+extern "C" void handle_shutdown_signal(int /*signum*/) noexcept {
+  g_shutdown_requested = 1;
+}
 
 void require_object(const nlohmann::json &document) {
   if (!document.is_object()) {
@@ -474,6 +479,31 @@ void configure_runtime_signal_handling() {
   if (std::signal(SIGPIPE, SIG_IGN) == SIG_ERR) {
     throw std::runtime_error("failed to ignore SIGPIPE");
   }
+  struct sigaction action{};
+  action.sa_handler = handle_shutdown_signal;
+  sigemptyset(&action.sa_mask);
+  action.sa_flags = 0;
+  if (sigaction(SIGTERM, &action, nullptr) != 0) {
+    throw std::runtime_error("failed to install SIGTERM handler");
+  }
+  if (sigaction(SIGINT, &action, nullptr) != 0) {
+    throw std::runtime_error("failed to install SIGINT handler");
+  }
+}
+
+bool wait_for_runtime_retry(const std::chrono::milliseconds delay) noexcept {
+  const auto deadline = std::chrono::steady_clock::now() + delay;
+  while (!shutdown_requested()) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= deadline) {
+      return true;
+    }
+    const auto remaining =
+        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+    std::this_thread::sleep_for(
+        std::min(remaining, std::chrono::milliseconds{50}));
+  }
+  return false;
 }
 
 AppConfig load_config(const std::filesystem::path &path) {
@@ -532,6 +562,15 @@ AppConfig load_config(const std::filesystem::path &path) {
 
     apply_int_env_override(config.audio_output_tcp_port,
                            "RF_FM_SKILL_AUDIO_TCP_PORT");
+    apply_string_env_override(config.audio_output_tcp_address,
+                              "RF_FM_SKILL_AUDIO_TCP_ADDRESS",
+                              "audio_output_tcp_address");
+    in_addr parsed_audio_addr{};
+    if (::inet_pton(AF_INET, config.audio_output_tcp_address.c_str(),
+                    &parsed_audio_addr) != 1) {
+      throw std::invalid_argument(
+          "RF_FM_SKILL_AUDIO_TCP_ADDRESS must be a valid IPv4 address");
+    }
 
     validate_sample_rates(config.iq_sample_rate_hz,
                           config.audio_sample_rate_hz);
@@ -632,6 +671,9 @@ bool publish_detection_if_allowed(std::span<const float> audio,
     return false;
   }
 
+  const std::string resolved_timestamp =
+      timestamp.empty() ? current_utc_timestamp() : std::string{timestamp};
+
   report_count++;
 
   boost::uuids::string_generator string_gen;
@@ -640,7 +682,7 @@ bool publish_detection_if_allowed(std::span<const float> audio,
 
   const std::string suffix =
       (config.run_nonce.empty() ? std::string{} : config.run_nonce + ".") +
-      std::string{timestamp} + "." + std::to_string(report_count);
+      resolved_timestamp + "." + std::to_string(report_count);
   const auto signal_report_uuid =
       boost::uuids::to_string(name_gen("SignalReport." + suffix));
   const auto signal_uuid =
@@ -648,7 +690,7 @@ bool publish_detection_if_allowed(std::span<const float> audio,
 
   const auto signal_report = c2::make_signal_report(
       config.mission_uuid, config.mission_name, config.system_uuid,
-      config.service_uuid, signal_report_uuid, signal_uuid, timestamp,
+      config.service_uuid, signal_report_uuid, signal_uuid, resolved_timestamp,
       config.owp_schema_version, config.center_frequency_hz,
       c2_client.latest_position_report());
   c2_client.publish_signal_report(signal_report);
@@ -937,7 +979,11 @@ create_product_rx_endpoint_with_retry(
       spdlog::warn("failed to create ProductRxEndpoint (attempt {} of {}): {}; "
                    "retrying",
                    attempt, max_attempts, last_error);
-      std::this_thread::sleep_for(retry_delay);
+      if (!wait_for_runtime_retry(
+              std::chrono::duration_cast<std::chrono::milliseconds>(
+                  retry_delay))) {
+        throw std::runtime_error("shutdown requested during endpoint retry");
+      }
     }
   }
 
@@ -998,12 +1044,15 @@ std::shared_ptr<ams::iface::rfmel::JobDetail> request_idd_receive_flow(
 
 bool wait_for_stop(std::stop_token stop_token,
                    std::chrono::duration<double> period) {
+  if (stop_token.stop_requested()) {
+    return false;
+  }
   std::mutex mutex;
   std::condition_variable_any cond;
   std::unique_lock lock{mutex};
-  std::stop_callback callback(stop_token, [&cond] { cond.notify_all(); });
-  return !cond.wait_for(lock, period,
-                        [stop_token] { return stop_token.stop_requested(); });
+  static_cast<void>(
+      cond.wait_for(lock, stop_token, period, [] { return false; }));
+  return !stop_token.stop_requested();
 }
 
 void feed_job_intervals(
@@ -1077,9 +1126,22 @@ std::optional<IqFrame> ThreadSafeIqQueue::try_pop() {
 
 std::optional<IqFrame>
 ThreadSafeIqQueue::pop_for(const std::chrono::milliseconds timeout) {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
   std::unique_lock lock(mutex_);
-  if (!cond_.wait_for(lock, timeout, [this]() { return !queue_.empty(); })) {
-    return std::nullopt;
+  while (queue_.empty()) {
+    if (shutdown_requested()) {
+      return std::nullopt;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= deadline) {
+      return std::nullopt;
+    }
+    const auto slice = std::min(
+        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now),
+        std::chrono::milliseconds{100});
+    static_cast<void>(
+        cond_.wait_for(lock, std::max(slice, std::chrono::milliseconds{1}),
+                       [this]() { return !queue_.empty(); }));
   }
   auto frame = std::move(queue_.front());
   queue_.pop();
@@ -1204,7 +1266,10 @@ std::vector<std::uint8_t> float_audio_to_s16le(std::span<const float> samples) {
   return bytes;
 }
 
-TcpAudioSink::TcpAudioSink(int port) noexcept : port_(port) { open_listener(); }
+TcpAudioSink::TcpAudioSink(int port, std::string bind_address) noexcept
+    : port_(port), bind_address_(std::move(bind_address)) {
+  open_listener();
+}
 
 TcpAudioSink::~TcpAudioSink() {
   close_client();
@@ -1267,17 +1332,24 @@ void TcpAudioSink::open_listener() noexcept {
   static_cast<void>(::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &reuse,
                                  sizeof(reuse)));
 
+  const char *bind_addr =
+      bind_address_.empty() ? "127.0.0.1" : bind_address_.c_str();
+
   sockaddr_in address{};
   address.sin_family = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_ANY);
+  if (::inet_pton(AF_INET, bind_addr, &address.sin_addr) != 1) {
+    close_listener();
+    spdlog::warn("invalid audio TCP bind address '{}'", bind_addr);
+    return;
+  }
   address.sin_port = htons(static_cast<std::uint16_t>(port_));
 
   if (::bind(listen_fd_, reinterpret_cast<const sockaddr *>(&address),
              sizeof(address)) < 0) {
     const auto error_number = errno;
     close_listener();
-    spdlog::warn("failed to bind audio TCP listener on 0.0.0.0:{}: {}", port_,
-                 std::strerror(error_number));
+    spdlog::warn("failed to bind audio TCP listener on {}:{}: {}", bind_addr,
+                 port_, std::strerror(error_number));
     return;
   }
 
@@ -1289,7 +1361,7 @@ void TcpAudioSink::open_listener() noexcept {
     return;
   }
 
-  spdlog::info("audio TCP stream listening on 0.0.0.0:{}", port_);
+  spdlog::info("audio TCP stream listening on {}:{}", bind_addr, port_);
 }
 
 void TcpAudioSink::accept_client_if_needed() noexcept {

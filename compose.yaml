@@ -7,9 +7,18 @@ services:
   rf-fm-demod-skill:
     image: registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/skills/rf-fm-demod:latest
     container_name: rf-fm-demod-skill
-    restart: on-failure
+    restart: unless-stopped
     environment:
       RF_FM_SKILL_OWP_PORT: ${RF_FM_SKILL_OWP_PORT-21402}
       RF_FM_SKILL_MISSION_NAME: ${RF_FM_SKILL_MISSION_NAME-mission}
       RF_FM_SKILL_LOG_LEVEL: ${RF_FM_SKILL_LOG_LEVEL-info}
+      RF_FM_SKILL_HEALTH_ADDRESS: ${RF_FM_SKILL_HEALTH_ADDRESS:-127.0.0.1}
+      RF_FM_SKILL_HEALTH_PORT: ${RF_FM_SKILL_HEALTH_PORT:-21327}
+      RF_FM_SKILL_AUDIO_TCP_ADDRESS: ${RF_FM_SKILL_AUDIO_TCP_ADDRESS:-127.0.0.1}
     network_mode: host
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/rf-fm-demod", "--health-check"]
+      interval: 5s
+      timeout: 2s
+      retries: 3
+      start_period: 15s

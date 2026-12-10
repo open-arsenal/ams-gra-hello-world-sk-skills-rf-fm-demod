@@ -84,6 +84,8 @@ Example:
 | `RF_FM_SKILL_OWP_URI` | string | no | `owp_uri` config value | Overrides the configured UCI/OWP WebSocket URI. | `ws://<ipv4>:<port>` or `ws://<ipv4>:<port>/<path>` | `"ws://127.0.0.1:21402"` |
 | `RF_FM_SKILL_OWP_PORT` | integer | no | port from `owp_uri` | Overrides only the port portion of the effective OWP WebSocket URI. | TCP port in `1..65535` | `21402` |
 | `RF_FM_SKILL_MISSION_NAME` | string | no | `mission_name` config value | Overrides the mission name used for deterministic UCI `MissionID` generation. | Non-empty string | `"mission"` |
+| `RF_FM_SKILL_HEALTH_ADDRESS` | string | no | `127.0.0.1` (`0.0.0.0` in `Containerfile`) | IPv4 bind address for the operational HTTP health server. | IPv4 address | `"127.0.0.1"` |
+| `RF_FM_SKILL_AUDIO_TCP_ADDRESS` | string | no | `127.0.0.1` (`0.0.0.0` in `Containerfile`) | IPv4 bind address for the optional audio PCM TCP listener (`audio_output_tcp_port`). | IPv4 address | `"127.0.0.1"` |
 | `RF_FM_SKILL_LOG_LEVEL` | string | no | `info` | Runtime log level. `debug` adds periodic IQ and report diagnostics; `trace` is reserved for verbose runtime details. | `info`, `debug`, or `trace` | `"debug"` |
 | `NAMESPACE_UUID` | string | no | `namespace_uuid` config value | Overrides the namespace UUID used for deterministic UCI UUID generation. | UCI UUID string | `"507e1ce1-1111-4444-8888-507e1ce11111"` |
 
@@ -154,27 +156,32 @@ The runtime opens separate OWP WebSocket sessions for `PositionReport` subscript
 
 | Variable | Default | Description |
 |---|---:|---|
-| `BUILD_DIR` | `build` | CMake build directory. |
-| `BUILD_TYPE` | `Debug` | CMake build type. |
+| `BUILD_DIR` | `/build/build` in CI builder image; `build` otherwise | CMake build directory. |
+| `SOURCE_DIR` | `/build` when `BUILD_DIR=/build/build`; `.` otherwise | CMake source directory. |
+| `CMAKE_BUILD_TYPE` | `Release` when `BUILD_DIR=/build/build`; `Debug` otherwise | CMake build type. |
 | `VCPKG_ROOT` | `/opt/vcpkg` | vcpkg installation used by CMake. |
 | `CMAKE_TOOLCHAIN_FILE` | `$(VCPKG_ROOT)/scripts/buildsystems/vcpkg.cmake` | vcpkg CMake toolchain file. |
-| `IMAGE_NAME` | `registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/skills/rf-fm-demod` | Container image name. |
-| `RUN_TAG` | `latest` outside CI; short commit SHA in CI | Container image tag used by local run targets after image build. |
-| `COMMIT_TAG` | short commit SHA in CI | Commit-specific image tag used when `CI=true`. |
-| `BRANCH_TAG` | branch slug in CI | Branch image tag used when `CI=true`. |
+| `VCPKG_INSTALLED_DIR` | `/build/vcpkg_installed` when present or `CONTAINER=1`; `build/vcpkg_installed` otherwise | vcpkg installed package directory passed to CMake. |
+| `VCPKG_MANIFEST_INSTALL` | `OFF` when `/build/vcpkg_installed` is present or `CONTAINER=1`; `ON` otherwise | Controls whether CMake runs `vcpkg install` during configuration. |
+| `IMAGE_NAME` | `rf-fm-demod` | Container image base name. |
+| `TAG` | `latest` | Runtime, builder, and dev image tag. |
+| `BUILD_VOL` | `rf-fm-demod-build` | Podman volume mounted at `/workspace/build` when `CONTAINER=1`. |
+| `VCPKG_DOWNLOADS_VOL` | `rf-fm-demod-vcpkg-downloads` | Podman volume mounted at `/opt/vcpkg/downloads` when `CONTAINER=1`. |
 | `COMPOSE` | `podman-compose` | Compose command used by `make compose-up`, `make compose-build-up`, and `make compose-dev-up`. |
-| `CACHE_KEY` | `rf-fm-demod` | Prefix for local container volume cache names. |
 | `RF_FM_SKILL_RF_MEL_LIBRARY` | `vendor/libs/librf_mel.so` | Local AMS GRA RF MEL shared library (e.g., MEL provider) path validated by implementation-specific checks. Runtime image packaging requires the canonical build-context path. |
 | `CI_SERVER_FQDN` | `gitlab.com` | GitLab server FQDN used to derive `CI_API_V4_URL` and dependency clone URLs. |
 | `CI_REGISTRY` | `registry.gitlab.com` | Container registry host used to derive `SQUALL_MEL_REGISTRY`. |
 | `CI_API_V4_URL` | `https://$(CI_SERVER_FQDN)/api/v4` | GitLab API base URL used to derive the integration package download URL. |
 | `HELLO_WORLD_SK_NAMESPACE` | `open-arsenal/ams-gra/hello-world-sk` | Root HWSK namespace used to derive Squall registry, package project, and dependency clone paths. |
 | `SQUALL_MEL_VERSION` | project default | Squall MEL package and image version used by local smoke validation and CI artifact staging. |
+| `RF_MEL_INTERFACE_VERSION` | `v2026.11.01` | Git tag or branch cloned for `interfaces/rf-mel` when `vendor/ams-interfaces` is fetched from Git. |
+| `COMMON_MEL_INTERFACE_VERSION` | `v2026.11.01` | Git tag or branch cloned for `interfaces/common-mel` when `vendor/ams-interfaces` is fetched from Git. |
+| `AMS_MATH_VERSION` | `v2026.11.01` | Git tag or branch cloned for `libraries/ams-math` when `vendor/ams-interfaces` is fetched from Git. |
+| `AMS_VITA_VERSION` | `v2026.11.01` | Git tag or branch cloned for `libraries/ams-vita` when `vendor/ams-interfaces` is fetched from Git. |
 | `SQUALL_MEL_REGISTRY` | `$(CI_REGISTRY)/$(HELLO_WORLD_SK_NAMESPACE)/sensors/squall` | Registry namespace for released Squall images (Squall is used as the first integration for demo purposes, but the skill is independent). |
 | `SQUALL_RF_IMAGE` | `$(SQUALL_MEL_REGISTRY)/rf:$(SQUALL_MEL_VERSION)` | Squall RF image used by the local compose-backed smoke test and CI image availability check. |
 | `SQUALL_COULOIR_IMAGE` | `$(SQUALL_MEL_REGISTRY)/couloir:$(SQUALL_MEL_VERSION)` | Squall Couloir image used by the local compose-backed smoke test and CI image availability check. |
-| `LA_CAL_HARNESS_VERSION` | project default | Shared `la-cal-harness` image version used by local smoke validation. |
-| `LA_CAL_HARNESS_IMAGE` | `$(CI_REGISTRY)/$(HELLO_WORLD_SK_NAMESPACE)/test/la-cal-harness:$(LA_CAL_HARNESS_VERSION)` | Shared `la-cal-harness` image providing `la-cal-mock-server` for the local compose-backed smoke test. |
+| `LA_CAL_HARNESS_IMAGE` | `$(CI_REGISTRY)/$(HELLO_WORLD_SK_NAMESPACE)/test/la-cal-harness:v2026.11.01` | Shared `la-cal-harness` image providing `la-cal-mock-server` for the local compose-backed smoke test. |
 
 ## API documentation
 

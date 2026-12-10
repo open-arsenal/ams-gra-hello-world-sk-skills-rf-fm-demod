@@ -1,5 +1,6 @@
 #include "c2.h"
 #include "dsp.h"
+#include "health_server.h"
 #include "logging.h"
 #include "runtime.h"
 
@@ -20,6 +21,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -46,6 +48,7 @@ constexpr auto kRuntimeRetryDelay = std::chrono::seconds{2};
 constexpr auto kRuntimeHealthTimeout = std::chrono::seconds{5};
 constexpr std::uint64_t kEndpointMaxAttempts = 3U;
 constexpr auto kEndpointRetryDelay = std::chrono::seconds{2};
+constexpr auto kSignalReportSummaryInterval = std::chrono::seconds{60};
 
 [[nodiscard]] rf_fm_demod::c2::UciOwpClientConfig
 make_c2_config(const rf_fm_demod::runtime::AppConfig &config) {
@@ -114,7 +117,9 @@ void stop_runtime_threads(std::jthread &receive_thread,
 }
 
 void run_runtime_once(const rf_fm_demod::runtime::AppConfig &config,
-                      std::uint64_t &report_count) {
+                      std::uint64_t &report_count,
+                      rf_fm_demod::health::HealthServer &health_server) {
+  health_server.set_ready(false);
   const auto start_time = std::chrono::steady_clock::now();
   auto c2_client =
       std::make_shared<rf_fm_demod::c2::UciOwpClient>(make_c2_config(config));
@@ -137,7 +142,8 @@ void run_runtime_once(const rf_fm_demod::runtime::AppConfig &config,
         rf_fm_demod::runtime::create_product_rx_endpoint_with_retry(
             rf_mel.data_mel, kEndpointMaxAttempts, kEndpointRetryDelay);
 
-    rf_fm_demod::runtime::TcpAudioSink audio_sink(config.audio_output_tcp_port);
+    rf_fm_demod::runtime::TcpAudioSink audio_sink(
+        config.audio_output_tcp_port, config.audio_output_tcp_address);
 
     rf_fm_demod::runtime::RxEndpointQueueBinding rx_binding(rx_endpoint, 1024U);
 
@@ -155,6 +161,7 @@ void run_runtime_once(const rf_fm_demod::runtime::AppConfig &config,
     }
 
     runtime_ready->store(true);
+    health_server.set_ready(true);
 
     rf_fm_demod::runtime::RuntimeFailure runtime_failure;
     receive_thread = std::jthread(receive_position_reports, c2_client,
@@ -170,20 +177,27 @@ void run_runtime_once(const rf_fm_demod::runtime::AppConfig &config,
         config.decimation_factor());
     rf_fm_demod::runtime::RateLimiter report_limiter(
         config.report_rate_limit_hz);
+    const auto loop_start = std::chrono::steady_clock::now();
+    auto summary_window_start = loop_start;
+    std::uint64_t interval_published = 0;
     constexpr auto iq_log_interval = std::chrono::seconds{5};
-    auto last_iq_log = std::chrono::steady_clock::now();
+    auto last_iq_log = loop_start;
     bool logged_first_iq_frame = false;
     std::uint64_t total_iq_frames = 0;
     std::uint64_t total_iq_samples = 0;
     std::uint64_t interval_iq_frames = 0;
     std::uint64_t interval_iq_samples = 0;
-    auto last_detection_log = std::chrono::steady_clock::now();
+    auto last_detection_log = loop_start;
 
-    while (!runtime_failure.has_error()) {
+    while (!runtime_failure.has_error() &&
+           !rf_fm_demod::runtime::shutdown_requested()) {
       const auto timeout = !logged_first_iq_frame ? std::chrono::seconds{30}
                                                   : kRuntimeHealthTimeout;
       auto maybe_frame = rx_binding.queue().pop_for(
           std::chrono::duration_cast<std::chrono::milliseconds>(timeout));
+      if (rf_fm_demod::runtime::shutdown_requested()) {
+        break;
+      }
       runtime_failure.rethrow_if_set();
       if (!maybe_frame.has_value()) {
         throw std::runtime_error("no RF MEL IQ samples received within " +
@@ -223,55 +237,89 @@ void run_runtime_once(const rf_fm_demod::runtime::AppConfig &config,
       const auto iq_power = rf_fm_demod::dsp::mean_square_power(iq);
       const auto demodulated = demodulator.demodulate(iq);
       auto audio = audio_decimator.process(demodulated);
-      const auto audio_power = rf_fm_demod::dsp::mean_square_power(audio);
+      const auto publish_time = std::chrono::steady_clock::now();
+      const bool log_rf_gate =
+          spdlog::should_log(spdlog::level::debug) &&
+          (publish_time - last_detection_log >= iq_log_interval);
+      const auto pre_squelch_audio_power =
+          log_rf_gate
+              ? std::optional<float>{rf_fm_demod::dsp::mean_square_power(audio)}
+              : std::nullopt;
       const auto signal_present =
           rf_fm_demod::runtime::squelch_audio_if_below_threshold(
               audio, iq_power, config.energy_threshold);
       const auto pcm = rf_fm_demod::runtime::float_audio_to_s16le(audio);
       audio_sink.write(pcm);
 
-      const auto publish_time = std::chrono::steady_clock::now();
-      const auto timestamp = rf_fm_demod::runtime::current_utc_timestamp();
       const auto published = rf_fm_demod::runtime::publish_detection_if_allowed(
-          audio, config, report_limiter, publish_time, timestamp, *c2_client,
-          report_count, iq_power);
+          audio, config, report_limiter, publish_time, std::string_view{},
+          *c2_client, report_count, iq_power);
       runtime_failure.rethrow_if_set();
       if (published) {
-        spdlog::info("Published SignalReport count={} topic={} "
-                     "frequency_hz={} iq_power={} audio_power={} threshold={} "
-                     "system_id={} service_id={}",
-                     report_count, config.signal_topic,
-                     config.center_frequency_hz, iq_power, audio_power,
-                     config.energy_threshold, config.system_uuid,
-                     config.service_uuid);
+        ++interval_published;
+        if (spdlog::should_log(spdlog::level::debug)) {
+          const float audio_power = pre_squelch_audio_power.value_or(
+              rf_fm_demod::dsp::mean_square_power(audio));
+          spdlog::debug(
+              "Published SignalReport count={} topic={} "
+              "frequency_hz={} iq_power={} audio_power={} threshold={} "
+              "system_id={} service_id={}",
+              report_count, config.signal_topic, config.center_frequency_hz,
+              iq_power, audio_power, config.energy_threshold,
+              config.system_uuid, config.service_uuid);
+        }
       }
-      if (publish_time - last_detection_log >= iq_log_interval) {
+      if (publish_time - summary_window_start >= kSignalReportSummaryInterval) {
+        const auto interval_s =
+            std::chrono::duration<double>(publish_time - summary_window_start)
+                .count();
+        const auto rate_hz =
+            static_cast<double>(interval_published) / interval_s;
+        spdlog::info(
+            "SignalReport summary: total_published={} interval_published={} "
+            "interval_s={:.1f} rate_hz={:.2f} topic={} frequency_hz={}",
+            report_count, interval_published, interval_s, rate_hz,
+            config.signal_topic, config.center_frequency_hz);
+        summary_window_start = publish_time;
+        interval_published = 0;
+      }
+      if (log_rf_gate) {
         spdlog::debug("RF gate: iq_power={} threshold={} signal_present={} "
                       "audio_power={} report_count={}",
                       iq_power, config.energy_threshold, signal_present,
-                      audio_power, report_count);
+                      *pre_squelch_audio_power, report_count);
         last_detection_log = publish_time;
       }
+    }
+    if (rf_fm_demod::runtime::shutdown_requested()) {
+      runtime_ready->store(false);
+      c2_client->close();
+      stop_runtime_threads(receive_thread, status_thread, feeder_thread);
+      return;
     }
     runtime_failure.rethrow_if_set();
   } catch (const rf_fm_demod::runtime::RfMelFatalStartupError &) {
     runtime_ready->store(false);
+    health_server.set_ready(false);
     stop_runtime_threads(receive_thread, status_thread, feeder_thread);
     c2_client->close();
     throw;
   } catch (const rf_fm_demod::runtime::RfMelControlPathError &) {
     runtime_ready->store(false);
+    health_server.set_ready(false);
     stop_runtime_threads(receive_thread, status_thread, feeder_thread);
     c2_client->close();
     throw;
   } catch (const std::exception &error) {
     runtime_ready->store(false);
+    health_server.set_ready(false);
     stop_runtime_threads(receive_thread, status_thread, feeder_thread);
     try_publish_degraded_status(c2_client, config, start_time, error.what());
     c2_client->close();
     throw;
   } catch (...) {
     runtime_ready->store(false);
+    health_server.set_ready(false);
     stop_runtime_threads(receive_thread, status_thread, feeder_thread);
     try_publish_degraded_status(c2_client, config, start_time,
                                 "unknown runtime failure");
@@ -280,16 +328,52 @@ void run_runtime_once(const rf_fm_demod::runtime::AppConfig &config,
   }
 }
 
+[[nodiscard]] bool parse_health_check_args(int argc, const char *const argv[],
+                                           std::uint16_t &port) {
+  bool is_health_check = false;
+  port = rf_fm_demod::health::resolve_health_port();
+  for (int i = 1; i < argc; ++i) {
+    const std::string_view arg(argv[i]);
+    if (arg == "--health-check") {
+      is_health_check = true;
+    } else if (arg == "--health-check-port") {
+      if (i + 1 >= argc) {
+        throw std::invalid_argument("--health-check-port requires a port");
+      }
+      const std::string_view raw_port(argv[++i]);
+      std::uint16_t parsed = 0;
+      const auto *begin = raw_port.data();
+      const auto *end = begin + raw_port.size();
+      const auto [ptr, ec] = std::from_chars(begin, end, parsed);
+      if (ec != std::errc{} || ptr != end || parsed == 0) {
+        throw std::invalid_argument("--health-check-port must be in 1..=65535");
+      }
+      port = parsed;
+    }
+  }
+  return is_health_check;
+}
+
 } // namespace
 
 int main(int argc, const char *const argv[]) {
   try {
+    std::uint16_t hc_port = 0;
+    if (parse_health_check_args(argc, argv, hc_port)) {
+      return rf_fm_demod::health::run_self_health_check(hc_port) ? 0 : 1;
+    }
+
     rf_fm_demod::logging::configure_logging_from_environment();
     rf_fm_demod::runtime::configure_runtime_signal_handling();
 
     const auto config_path =
         rf_fm_demod::runtime::parse_config_path(argc, argv);
     auto config = rf_fm_demod::runtime::load_config(config_path);
+
+    rf_fm_demod::health::HealthServer health_server(
+        rf_fm_demod::health::resolve_health_bind_address(),
+        rf_fm_demod::health::resolve_health_port(), config.owp_service_id);
+    health_server.start();
 
     spdlog::info("MissionID: {} ({})", config.mission_uuid,
                  config.mission_name);
@@ -298,9 +382,13 @@ int main(int argc, const char *const argv[]) {
 
     std::uint64_t report_count = 0;
     for (;;) {
+      if (rf_fm_demod::runtime::shutdown_requested()) {
+        spdlog::info("Shutdown signal received; exiting cleanly");
+        return 0;
+      }
       try {
         config.run_nonce = rf_fm_demod::runtime::next_runtime_run_nonce();
-        run_runtime_once(config, report_count);
+        run_runtime_once(config, report_count, health_server);
       } catch (const rf_fm_demod::runtime::RfMelFatalStartupError &error) {
         spdlog::error("fatal RF MEL startup error: {}", error.what());
         throw;
@@ -308,13 +396,25 @@ int main(int argc, const char *const argv[]) {
         spdlog::error("fatal RF MEL control-path error: {}", error.what());
         throw;
       } catch (const std::exception &error) {
-        spdlog::warn("runtime error: {}; retrying in {}s", error.what(),
-                     kRuntimeRetryDelay.count());
-        std::this_thread::sleep_for(kRuntimeRetryDelay);
+        if (!rf_fm_demod::runtime::shutdown_requested()) {
+          spdlog::warn("runtime error: {}; retrying in {}s", error.what(),
+                       kRuntimeRetryDelay.count());
+          static_cast<void>(rf_fm_demod::runtime::wait_for_runtime_retry(
+              std::chrono::duration_cast<std::chrono::milliseconds>(
+                  kRuntimeRetryDelay)));
+        }
       } catch (...) {
-        spdlog::warn("runtime error: unknown failure; retrying in {}s",
-                     kRuntimeRetryDelay.count());
-        std::this_thread::sleep_for(kRuntimeRetryDelay);
+        if (!rf_fm_demod::runtime::shutdown_requested()) {
+          spdlog::warn("runtime error: unknown failure; retrying in {}s",
+                       kRuntimeRetryDelay.count());
+          static_cast<void>(rf_fm_demod::runtime::wait_for_runtime_retry(
+              std::chrono::duration_cast<std::chrono::milliseconds>(
+                  kRuntimeRetryDelay)));
+        }
+      }
+      if (rf_fm_demod::runtime::shutdown_requested()) {
+        spdlog::info("Shutdown signal received; exiting cleanly");
+        return 0;
       }
     }
   } catch (const std::invalid_argument &error) {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "shutdown_signal.h"
+
 #include <rfmel/rfmeltypes/JobDataFormat.h>
 #include <rfmel/rfmeltypes/MELComplex.h>
 #include <rfmel/rfmeltypes/ProductRxMetadata.h>
@@ -61,8 +63,11 @@ public:
   using std::runtime_error::runtime_error;
 };
 
+/// Captures the first fatal exception raised by a background runtime worker so
+/// the main loop can observe and rethrow it deterministically.
 class RuntimeFailure {
 public:
+  /// Records `error` if no prior failure has been captured.
   void record(std::exception_ptr error) {
     std::lock_guard lock{mutex_};
     if (error_ == nullptr) {
@@ -70,11 +75,13 @@ public:
     }
   }
 
+  /// Returns true once a worker exception has been recorded.
   [[nodiscard]] bool has_error() const {
     std::lock_guard lock{mutex_};
     return error_ != nullptr;
   }
 
+  /// Rethrows the recorded worker exception if one is present.
   void rethrow_if_set() const {
     std::exception_ptr error;
     {
@@ -176,6 +183,10 @@ struct AppConfig {
   /// so runtime retries and restarts never reuse report identifiers.
   std::string run_nonce;
 
+  /// IPv4 bind address for the optional audio TCP stream listener (defaults to
+  /// `127.0.0.1`, overridden by `RF_FM_SKILL_AUDIO_TCP_ADDRESS`).
+  std::string audio_output_tcp_address = "127.0.0.1";
+
   /// Returns the integer decimation factor from IQ samples to audio samples.
   [[nodiscard]] std::size_t decimation_factor() const;
 };
@@ -212,9 +223,14 @@ request_idd_receive_flow(
 
 /// Configures process-level signal handling required by the runtime.
 ///
-/// The runtime ignores SIGPIPE so broken TCP clients surface as write errors
-/// that can be handled by runtime retry logic.
+/// Installs SIGTERM and SIGINT handlers for cooperative shutdown (including
+/// when running as container PID 1) and ignores SIGPIPE so broken TCP clients
+/// surface as write errors.
 void configure_runtime_signal_handling();
+
+/// Sleeps up to `delay`, returning false early when shutdown is requested.
+[[nodiscard]] bool
+wait_for_runtime_retry(std::chrono::milliseconds delay) noexcept;
 
 /// Loads and validates runtime configuration from a JSON file.
 ///
@@ -257,7 +273,9 @@ bool squelch_audio_if_below_threshold(std::span<float> audio, double iq_power,
 /// Publishes a detection report when energy and rate limiting permit it.
 ///
 /// Runtime supplies normalized IQ power; omitted power preserves the legacy
-/// audio-energy API. Returns true when a report is published.
+/// audio-energy API. When `timestamp` is empty, `current_utc_timestamp()` is
+/// evaluated lazily only after the energy and rate-limit checks pass. Returns
+/// true when a report is published.
 [[nodiscard]] bool publish_detection_if_allowed(
     std::span<const float> audio, const AppConfig &config, RateLimiter &limiter,
     std::chrono::steady_clock::time_point now, std::string_view timestamp,
@@ -301,8 +319,10 @@ struct RfMelRegistryEntry {
 /// client at a time. If no client is connected, written bytes are dropped.
 class TcpAudioSink {
 public:
-  /// Open a non-blocking TCP listener on the given port, binding to 0.0.0.0.
-  explicit TcpAudioSink(int port) noexcept;
+  /// Open a non-blocking TCP listener on the given port, binding to
+  /// `bind_address` (defaults to `127.0.0.1`).
+  explicit TcpAudioSink(int port,
+                        std::string bind_address = "127.0.0.1") noexcept;
 
   TcpAudioSink(const TcpAudioSink &) = delete;
   TcpAudioSink &operator=(const TcpAudioSink &) = delete;
@@ -338,6 +358,7 @@ private:
   void close_listener() noexcept;
 
   int port_ = 0;
+  std::string bind_address_ = "127.0.0.1";
   int listen_fd_ = -1;
   int client_fd_ = -1;
 };
@@ -367,7 +388,9 @@ public:
 
   RfMelLibrary(const RfMelLibrary &) = delete;
   RfMelLibrary &operator=(const RfMelLibrary &) = delete;
+  /// Moves ownership of the loaded dynamic library handle from `other`.
   RfMelLibrary(RfMelLibrary &&other) noexcept;
+  /// Moves ownership of the loaded dynamic library handle from `other`.
   RfMelLibrary &operator=(RfMelLibrary &&other) noexcept;
 
   /// Returns the selected registry entry used by this loader.
@@ -449,7 +472,9 @@ create_product_rx_endpoint_with_retry(
 
 /// Represents a single frame of IQ data paired with its descriptive metadata.
 struct IqFrame {
+  /// Interleaved signed 16-bit complex IQ samples for the frame.
   std::vector<ams::iface::rfmel::MELComplex<int16_t>> data;
+  /// RF MEL receive metadata associated with this IQ frame.
   std::shared_ptr<ams::iface::rfmel::ProductRxMetadata> metadata;
 };
 

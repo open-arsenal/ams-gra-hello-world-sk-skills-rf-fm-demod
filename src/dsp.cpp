@@ -30,23 +30,38 @@ std::vector<float> AverageDecimator::process(std::span<const float> samples) {
     return {samples.begin(), samples.end()};
   }
 
-  std::vector<float> combined;
-  combined.reserve(pending_.size() + samples.size());
-  combined.insert(combined.end(), pending_.begin(), pending_.end());
-  combined.insert(combined.end(), samples.begin(), samples.end());
+  const std::size_t total_samples = pending_.size() + samples.size();
+  if (total_samples < factor_) {
+    pending_.insert(pending_.end(), samples.begin(), samples.end());
+    return {};
+  }
 
   std::vector<float> output;
-  output.reserve(combined.size() / factor_);
+  output.reserve(total_samples / factor_);
+
   std::size_t offset = 0;
-  for (; offset + factor_ <= combined.size(); offset += factor_) {
-    const auto window =
-        std::span<const float>{combined}.subspan(offset, factor_);
+  if (!pending_.empty()) {
+    const std::size_t needed = factor_ - pending_.size();
+    const float pending_sum =
+        std::accumulate(pending_.begin(), pending_.end(), 0.0F);
+    const auto head_window = samples.subspan(0, needed);
+    const float sum =
+        std::accumulate(head_window.begin(), head_window.end(), pending_sum);
+    output.push_back(sum / static_cast<float>(factor_));
+    pending_.clear();
+    offset = needed;
+  }
+
+  for (; offset + factor_ <= samples.size(); offset += factor_) {
+    const auto window = samples.subspan(offset, factor_);
     const auto sum = std::accumulate(window.begin(), window.end(), 0.0F);
     output.push_back(sum / static_cast<float>(factor_));
   }
 
-  pending_ = {combined.begin() + static_cast<std::ptrdiff_t>(offset),
-              combined.end()};
+  pending_.clear();
+  for (std::size_t idx = offset; idx < samples.size(); ++idx) {
+    pending_.push_back(samples[idx]);
+  }
   return output;
 }
 

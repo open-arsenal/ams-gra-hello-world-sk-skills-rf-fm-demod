@@ -1,14 +1,30 @@
 PROJECT_NAME           = "@PROJECT_NAME@"
 PROJECT_NUMBER         = "@PROJECT_VERSION@"
+OUTPUT_DIRECTORY       = @PROJECT_SOURCE_DIR@/docs/api
 STRIP_FROM_PATH        = @PROJECT_SOURCE_DIR@
+INPUT                  = @PROJECT_SOURCE_DIR@/include \
+                         @PROJECT_SOURCE_DIR@/src \
+                         @PROJECT_SOURCE_DIR@/README.md \
+                         @PROJECT_SOURCE_DIR@/CONTRIBUTING.md \
+                         @PROJECT_SOURCE_DIR@/INTENT.md \
+                         @PROJECT_SOURCE_DIR@/docs/architecture.md \
+                         @PROJECT_SOURCE_DIR@/docs/configuration.md \
+                         @PROJECT_SOURCE_DIR@/docs/contracts.md \
+                         @PROJECT_SOURCE_DIR@/docs/decisions.md
 FILE_PATTERNS          = *.h *.hpp *.cpp *.c *.cc *.md
+EXCLUDE_PATTERNS       = */docs/api/*
+EXCLUDE_SYMBOLS        = *::Impl *::LoadedRfMelOwner
 RECURSIVE              = YES
 USE_MDFILE_AS_MAINPAGE = @PROJECT_SOURCE_DIR@/README.md
 GENERATE_HTML          = YES
 GENERATE_LATEX         = NO
-HAVE_DOT               = YES
-CALL_GRAPH             = YES
-CALLER_GRAPH           = YES
-EXTRACT_ALL            = YES
-EXTRACT_PRIVATE        = YES
-EXTRACT_STATIC         = YES
+HAVE_DOT               = @RF_FM_DEMOD_DOXYGEN_HAVE_DOT@
+CALL_GRAPH             = @RF_FM_DEMOD_DOXYGEN_HAVE_DOT@
+CALLER_GRAPH           = @RF_FM_DEMOD_DOXYGEN_HAVE_DOT@
+EXTRACT_ALL            = NO
+EXTRACT_PRIVATE        = NO
+EXTRACT_STATIC         = NO
+WARNINGS               = YES
+WARN_IF_UNDOCUMENTED   = YES
+WARN_IF_DOC_ERROR      = YES
+WARN_IF_INCOMPLETE_DOC = YES
