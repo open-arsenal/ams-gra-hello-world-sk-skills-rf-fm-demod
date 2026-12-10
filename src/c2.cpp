@@ -1,4 +1,5 @@
 #include "c2.h"
+#include "shutdown_signal.h"
 
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/steady_timer.hpp>
@@ -115,12 +116,6 @@ struct ParsedUri {
   std::string target;
 };
 
-struct ServerFrame {
-  std::string op;
-  std::string first;
-  std::string second;
-};
-
 [[nodiscard]] bool is_delim(const char value) noexcept {
   return value == ' ' || value == '\t';
 }
@@ -228,49 +223,6 @@ void validate_config(const UciOwpClientConfig &config) {
 }
 
 void validate_info_payload(const nlohmann::json &payload);
-
-[[nodiscard]] ServerFrame parse_server_frame(std::string_view frame) {
-  const auto [op, rest] = split_first_token(frame);
-  if (op.empty()) {
-    throw std::runtime_error("empty OWP server frame");
-  }
-
-  if (op == "+OK") {
-    if (!rest.empty()) {
-      throw std::runtime_error("+OK frame contains unexpected fields");
-    }
-    return {std::string{op}, {}, {}};
-  }
-
-  if (op == "-ERR") {
-    const auto [error, details] = split_first_token(rest);
-    if (error.empty()) {
-      throw std::runtime_error("-ERR frame is missing an error code");
-    }
-    return {std::string{op}, std::string{error}, std::string{details}};
-  }
-
-  if (op == "INFO") {
-    if (rest.empty()) {
-      throw std::runtime_error("INFO frame is missing a payload");
-    }
-    validate_info_payload(nlohmann::json::parse(rest));
-    return {std::string{op}, std::string{rest}, {}};
-  }
-
-  if (op == "MSG") {
-    const auto [sid, payload] = split_first_token(rest);
-    if (!is_owp_identifier(sid)) {
-      throw std::runtime_error("MSG frame contains an invalid subscription id");
-    }
-    if (payload.empty()) {
-      throw std::runtime_error("MSG frame is missing a payload");
-    }
-    return {std::string{op}, std::string{sid}, std::string{payload}};
-  }
-
-  throw std::runtime_error("unknown OWP server frame: " + std::string{op});
-}
 
 void ensure_ok_frame(const std::string &frame) {
   const auto parsed = parse_server_frame(frame);
@@ -458,8 +410,18 @@ void run_with_timeout(net::io_context &ioc, WebSocketStream &ws,
   });
 
   ioc.restart();
+  bool shutdown_cancelled = false;
   while (!done) {
-    static_cast<void>(ioc.run_one());
+    if (!shutdown_cancelled && rf_fm_demod::runtime::shutdown_requested()) {
+      shutdown_cancelled = true;
+      boost::system::error_code ignored;
+      beast::get_lowest_layer(ws).socket().cancel(ignored);
+      beast::get_lowest_layer(ws).close();
+    }
+    if (ioc.run_one_for(std::chrono::milliseconds{100}) == 0U && !done &&
+        ioc.stopped()) {
+      ioc.restart();
+    }
   }
   ioc.restart();
   static_cast<void>(ioc.poll());
@@ -540,6 +502,15 @@ void initialize_owp_session(WebSocketStream &ws,
   }
 }
 
+void request_websocket_interrupt(net::io_context &ioc,
+                                 WebSocketStream &ws) noexcept {
+  net::post(ioc, [&ws]() noexcept {
+    boost::system::error_code ec;
+    beast::get_lowest_layer(ws).socket().cancel(ec);
+    beast::get_lowest_layer(ws).close();
+  });
+}
+
 void close_websocket(WebSocketStream &ws, bool &connected) {
   if (!connected) {
     return;
@@ -547,6 +518,49 @@ void close_websocket(WebSocketStream &ws, bool &connected) {
 
   beast::get_lowest_layer(ws).close();
   connected = false;
+}
+
+ServerFrame parse_server_frame(std::string_view frame) {
+  const auto [op, rest] = split_first_token(frame);
+  if (op.empty()) {
+    throw std::runtime_error("empty OWP server frame");
+  }
+
+  if (op == "+OK") {
+    if (!rest.empty()) {
+      throw std::runtime_error("+OK frame contains unexpected fields");
+    }
+    return {std::string{op}, {}, {}};
+  }
+
+  if (op == "-ERR") {
+    const auto [error, details] = split_first_token(rest);
+    if (error.empty()) {
+      throw std::runtime_error("-ERR frame is missing an error code");
+    }
+    return {std::string{op}, std::string{error}, std::string{details}};
+  }
+
+  if (op == "INFO") {
+    if (rest.empty()) {
+      throw std::runtime_error("INFO frame is missing a payload");
+    }
+    validate_info_payload(nlohmann::json::parse(rest));
+    return {std::string{op}, std::string{rest}, {}};
+  }
+
+  if (op == "MSG") {
+    const auto [sid, payload] = split_first_token(rest);
+    if (!is_owp_identifier(sid)) {
+      throw std::runtime_error("MSG frame contains an invalid subscription id");
+    }
+    if (payload.empty()) {
+      throw std::runtime_error("MSG frame is missing a payload");
+    }
+    return {std::string{op}, std::string{sid}, std::string{payload}};
+  }
+
+  throw std::runtime_error("unknown OWP server frame: " + std::string{op});
 }
 
 bool is_owp_identifier(std::string_view value) noexcept {
@@ -758,7 +772,18 @@ void UciOwpClient::close() {
     return;
   }
 
-  std::scoped_lock lock{receive_mutex_, publish_mutex_};
+  std::unique_lock receive_lock{receive_mutex_, std::try_to_lock};
+  if (!receive_lock.owns_lock()) {
+    request_websocket_interrupt(impl_->receive_ioc, impl_->receive_ws);
+    receive_lock.lock();
+  }
+
+  std::unique_lock publish_lock{publish_mutex_, std::try_to_lock};
+  if (!publish_lock.owns_lock()) {
+    request_websocket_interrupt(impl_->publish_ioc, impl_->publish_ws);
+    publish_lock.lock();
+  }
+
   close_websocket(impl_->receive_ws, impl_->receive_connected);
   close_websocket(impl_->publish_ws, impl_->publish_connected);
 }

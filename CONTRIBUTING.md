@@ -33,8 +33,8 @@ RF FM Demod uses the Unified Makefile Contract (`CONTAINER ?= 0`). By default, M
 
 Target prerequisites run `ensure-interfaces` to resolve Agile Mission Suite (AMS) interface headers and the Radio Frequency (RF) MFA Encapsulation Layer (MEL) shared library:
 
-- If `vendor/ams-interfaces/` is missing or incomplete, `ensure-interfaces` copies `interfaces/rf-mel`, `interfaces/common-mel`, `libraries/ams-math`, and `libraries/ams-vita` from sibling workspace directories (`../../interfaces` and `../../libraries`), `/build/vendor/ams-interfaces`, or Git.
-- If `vendor/libs/librf_mel.so` is absent, `ensure-interfaces` stages it from `../../sensors/squall`, `/build/vendor/libs/librf_mel.so`, `localhost/squall-oms-rf-adapter:latest`, or `SQUALL_MEL_PACKAGE_URL` when available. It then validates the library with `scripts/validate_rf_mel.py`.
+- If `vendor/ams-interfaces/` is missing or incomplete on the host, `ensure-interfaces` copies `interfaces/rf-mel`, `interfaces/common-mel`, `libraries/ams-math`, and `libraries/ams-vita` from `/build/vendor/ams-interfaces` (inside the builder container) or clones them from Git. Container builds (`podman build -f Containerfile .`) fetch these repositories directly inside `Containerfile`.
+- If `vendor/libs/librf_mel.so` is absent on the host, `ensure-interfaces` copies it from `/build/vendor/libs/librf_mel.so` or downloads `SQUALL_MEL_PACKAGE_URL` (failing fast on error) and validates it with `scripts/validate_rf_mel.py`. Container builds stage `/usr/lib64/libsquall_rf_mel.so` directly from `SQUALL_MEL_IMAGE` (`FROM ${SQUALL_MEL_IMAGE} AS squall-mel`).
 
 ```bash
 # Run the full verification gate before opening a Merge Request (MR)

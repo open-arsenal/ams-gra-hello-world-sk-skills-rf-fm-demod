@@ -62,6 +62,23 @@ public:
   virtual void close() = 0;
 };
 
+/// Parsed representation of an OWP server operation frame (`+OK`, `-ERR`,
+/// `INFO`, or `MSG`).
+struct ServerFrame {
+  /// Operation token (`+OK`, `-ERR`, `INFO`, or `MSG`).
+  std::string op;
+  /// First frame argument (error code, INFO JSON payload, or MSG topic).
+  std::string first;
+  /// Second frame argument (optional error details or MSG payload).
+  std::string second;
+};
+
+/// Parses and validates an OWP server frame string.
+///
+/// Throws `std::runtime_error` or `nlohmann::json::exception` when the frame
+/// is empty, malformed, or uses an unsupported operation token.
+[[nodiscard]] ServerFrame parse_server_frame(std::string_view frame);
+
 /// Returns true when a string matches the OWP identifier grammar.
 [[nodiscard]] bool is_owp_identifier(std::string_view value) noexcept;
 

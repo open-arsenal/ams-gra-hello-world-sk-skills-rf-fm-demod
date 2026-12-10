@@ -53,6 +53,22 @@ target_include_directories(rf_fm_demod_dsp
 target_compile_features(rf_fm_demod_dsp PUBLIC cxx_std_20)
 target_link_libraries(rf_fm_demod_dsp PRIVATE rf_fm_demod_warnings)
 
+add_library(rf_fm_demod_health STATIC
+    src/health_server.cpp
+)
+
+target_include_directories(rf_fm_demod_health
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_compile_features(rf_fm_demod_health PUBLIC cxx_std_20)
+target_link_libraries(rf_fm_demod_health
+    PRIVATE
+        nlohmann_json::nlohmann_json
+        rf_fm_demod_warnings
+)
+
 add_library(rf_fm_demod_c2 STATIC
     src/c2.cpp
 )
@@ -108,6 +124,7 @@ add_executable(rf-fm-demod
 target_link_libraries(rf-fm-demod
     PRIVATE
         rf_fm_demod_runtime
+        rf_fm_demod_health
         rf_fm_demod_logging
         rf_fm_demod_warnings
 )
@@ -217,6 +234,7 @@ add_test(NAME rf_mel_artifact_validator
 add_executable(fm_demod_test
     tests/test_c2.cpp
     tests/test_dsp.cpp
+    tests/test_health_server.cpp
     tests/test_logging.cpp
     tests/test_runtime.cpp
 )
@@ -225,6 +243,7 @@ target_link_libraries(fm_demod_test
     PRIVATE
         rf_fm_demod_c2
         rf_fm_demod_dsp
+        rf_fm_demod_health
         rf_fm_demod_runtime
         rf_fm_demod_logging
         Boost::headers
@@ -256,13 +275,24 @@ gtest_discover_tests(fm_demod_test PROPERTIES TIMEOUT 5)
 # --- Doxygen Documentation ---
 find_package(Doxygen OPTIONAL_COMPONENTS dot)
 if(DOXYGEN_FOUND)
-    set(DOXYGEN_OUTPUT_DIRECTORY ${PROJECT_SOURCE_DIR}/docs/api)
-    doxygen_add_docs(docs
-        ${PROJECT_SOURCE_DIR}/include
-        ${PROJECT_SOURCE_DIR}/src
-        ${PROJECT_SOURCE_DIR}/README.md
+    if(DOXYGEN_DOT_FOUND)
+        set(RF_FM_DEMOD_DOXYGEN_HAVE_DOT YES)
+    else()
+        set(RF_FM_DEMOD_DOXYGEN_HAVE_DOT NO)
+    endif()
+    configure_file(
+        ${CMAKE_CURRENT_SOURCE_DIR}/Doxyfile.in
+        ${CMAKE_CURRENT_BINARY_DIR}/Doxyfile
+        @ONLY
+    )
+    add_custom_target(docs
+        COMMAND ${DOXYGEN_EXECUTABLE} ${CMAKE_CURRENT_BINARY_DIR}/Doxyfile
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         COMMENT "Generating API documentation with Doxygen"
+        VERBATIM
     )
 endif()
-target_sources(fm_demod_test PRIVATE tests/test_tcp_audio_sink.cpp)
+target_sources(fm_demod_test PRIVATE
+    tests/test_tcp_audio_sink.cpp
+    tests/test_vita49_owp.cpp
+)

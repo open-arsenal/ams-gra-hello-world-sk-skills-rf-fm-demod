@@ -1,40 +1,31 @@
 variables:
-  SQUALL_MEL_VERSION: "v2026.10.02"
+  SQUALL_MEL_VERSION: "v2026.11.01"
   SQUALL_MEL_REGISTRY: "${CI_REGISTRY}/${HELLO_WORLD_SK_NAMESPACE}/sensors/squall"
   RF_MEL_LIBRARY_PATH: "vendor/libs/librf_mel.so"
   SQUALL_MEL_PACKAGE_NAME: "squall"
+  RF_MEL_INTERFACE_VERSION: "v2026.11.01"
+  COMMON_MEL_INTERFACE_VERSION: "v2026.11.01"
+  AMS_MATH_VERSION: "v2026.11.01"
+  AMS_VITA_VERSION: "v2026.11.01"
 
 include:
-  - component: $CI_SERVER_FQDN/$HELLO_WORLD_SK_NAMESPACE/ci-components/hwsk-service@v1.3.1
+  - component: $CI_SERVER_FQDN/$HELLO_WORLD_SK_NAMESPACE/ci-components/hwsk-service@v2.0.1
     inputs:
       project_name: "rf-fm-demod"
       publish_artifacts:
         - "/build/build/rf-fm-demod"
 
-# ── Overrides for ams-interfaces & RF MEL Library Dependency Provisioning ────
+# ── Overrides for ams-interfaces & RF MEL Library Dependency Resolution ──────
 
 .build-builder-base:
   before_script:
     - buildah login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
-    - mkdir -p "$(dirname "${RF_MEL_LIBRARY_PATH}")"
-    - |
-      SQUALL_PROJECT_PATH="${HELLO_WORLD_SK_NAMESPACE}/sensors/squall"
-      SQUALL_MEL_PACKAGE_PROJECT=$(printf '%s' "${SQUALL_PROJECT_PATH}" | sed 's|/|%2F|g')
-      SQUALL_MEL_PACKAGE_URL="${CI_API_V4_URL}/projects/${SQUALL_MEL_PACKAGE_PROJECT}/packages/generic/${SQUALL_MEL_PACKAGE_NAME}/${SQUALL_MEL_VERSION}/libsquall_rf_mel-${SQUALL_MEL_VERSION}-el10-${ARCH}.so"
-      curl --fail-with-body --location --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
-        --output "${RF_MEL_LIBRARY_PATH}" \
-        "${SQUALL_MEL_PACKAGE_URL}"
-    - python3 scripts/validate_rf_mel.py --path "${RF_MEL_LIBRARY_PATH}"
-    - |
-      if [ ! -d "vendor/ams-interfaces/rfmel" ]; then
-        mkdir -p vendor/ams-interfaces
-        INTERFACES_URL="https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_FQDN}/${HELLO_WORLD_SK_NAMESPACE}/interfaces"
-        LIBRARIES_URL="https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_FQDN}/${HELLO_WORLD_SK_NAMESPACE}/libraries"
-        git clone --depth 1 --branch "v2026.10.02" "${INTERFACES_URL}/rf-mel.git" vendor/ams-interfaces/rfmel
-        git clone --depth 1 --branch "v2026.10.02" "${INTERFACES_URL}/common-mel.git" vendor/ams-interfaces/mel
-        git clone --depth 1 --branch "v2026.10.02" "${LIBRARIES_URL}/ams-math.git" vendor/ams-interfaces/rfmel/ams-math
-        git clone --depth 1 --branch "v2026.10.02" "${LIBRARIES_URL}/ams-vita.git" vendor/ams-interfaces/rfmel/ams-vita
-      fi
+    - >-
+      export BUILDER_EXTRA_BUILD_ARGS="--build-arg RF_MEL_REF=$(hwsk-resolve-ref --dep-version "${RF_MEL_INTERFACE_VERSION}" --mode git)
+      --build-arg COMMON_MEL_REF=$(hwsk-resolve-ref --dep-version "${COMMON_MEL_INTERFACE_VERSION}" --mode git)
+      --build-arg AMS_MATH_REF=$(hwsk-resolve-ref --dep-version "${AMS_MATH_VERSION}" --mode git)
+      --build-arg AMS_VITA_REF=$(hwsk-resolve-ref --dep-version "${AMS_VITA_VERSION}" --mode git)
+      --build-arg SQUALL_MEL_IMAGE=${SQUALL_MEL_REGISTRY}/oms-rf-adapter:$(hwsk-resolve-ref --dep-version "${SQUALL_MEL_VERSION}" --mode slug)"
 
 build-builder-amd64:
   tags:

@@ -1,5 +1,11 @@
 [
   {
+    "variable": "RF_FM_SKILL_HEALTH_PORT",
+    "default": 21327,
+    "protocol": "http",
+    "description": "RF FM Demod operational health, readiness, and status endpoint"
+  },
+  {
     "variable": "RF_FM_SKILL_AUDIO_TCP_PORT",
     "default": 21602,
     "protocol": "tcp",
