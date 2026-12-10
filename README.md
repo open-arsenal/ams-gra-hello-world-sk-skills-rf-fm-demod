@@ -115,15 +115,18 @@ make gate-fast   # Fast iteration loop (check-fast + test-fast)
 make gate        # Full validation gate (check + test + audit)
 make build       # Compile rf-fm-demod binaries
 ```
-*Note: AMS interface dependencies in `vendor/ams-interfaces/` and the RF MEL runtime library at `vendor/libs/librf_mel.so` are automatically resolved from your local workspace (`../../interfaces`, `../../libraries`, `../../sensors/squall`) or container image cache via `make ensure-interfaces`.*
+*Note: Container builds fetch pinned AMS interface repositories and `libsquall_rf_mel.so` directly inside `Containerfile`; native host targets populate `vendor/` from `/build/vendor` or Git/package registry via `make ensure-interfaces` (set `SQUALL_MEL_PACKAGE_URL` to override the package download URL).*
 
 ### 2. Containerized Development (`CONTAINER=1`)
 Wrap execution in a development container via Podman without installing local C++ or vcpkg tooling:
 ```bash
+make build-builder-image  # Builds rf-fm-demod-dev:latest
 export CONTAINER=1
-make gate-fast   # Executes check-fast and test-fast inside rf-fm-demod-dev container
-make gate        # Executes full validation gate inside container
+make build                # Populates the rf-fm-demod-build (/workspace/build) volume
+make gate-fast            # Executes check-fast and test-fast inside rf-fm-demod-dev container
+make gate                 # Executes full validation gate inside container
 ```
+*Note: `make compose-dev-up` (`compose.dev.yaml`) mounts `./vendor/libs/librf_mel.so` from the host and executes `/workspace/build/rf-fm-demod` from the `rf-fm-demod-build` (`BUILD_VOL`) volume. Stage `vendor/libs/librf_mel.so` (via `make ensure-interfaces` or manual copy) and populate the build volume with `CONTAINER=1 make build` before running `make compose-dev-up`.*
 
 ### 3. Container Image Assembly
 Build the multi-stage container images locally:

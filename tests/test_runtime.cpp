@@ -569,14 +569,19 @@ TEST(RuntimeConfigTest, RespectsAudioTcpPortEnvironmentVariable) {
   const auto path = write_config_file(
       "rf_fm_demod_config_audio_tcp_port_env.json", valid_config_json());
   ScopedEnvVar env{"RF_FM_SKILL_AUDIO_TCP_PORT"};
+  ScopedEnvVar addr_env{"RF_FM_SKILL_AUDIO_TCP_ADDRESS"};
+  unsetenv("RF_FM_SKILL_AUDIO_TCP_ADDRESS");
 
   setenv("RF_FM_SKILL_AUDIO_TCP_PORT", "41003", 1);
   const auto config_non_zero = load_config(path);
   EXPECT_EQ(config_non_zero.audio_output_tcp_port, 41003);
+  EXPECT_EQ(config_non_zero.audio_output_tcp_address, "127.0.0.1");
 
+  setenv("RF_FM_SKILL_AUDIO_TCP_ADDRESS", "0.0.0.0", 1);
   setenv("RF_FM_SKILL_AUDIO_TCP_PORT", "0", 1);
   const auto config_zero = load_config(path);
   EXPECT_EQ(config_zero.audio_output_tcp_port, 0);
+  EXPECT_EQ(config_zero.audio_output_tcp_address, "0.0.0.0");
 
   std::filesystem::remove(path);
 }
@@ -586,12 +591,18 @@ TEST(RuntimeConfigTest, RejectsInvalidAudioTcpPortEnvironmentVariable) {
       write_config_file("rf_fm_demod_config_invalid_audio_tcp_port_env.json",
                         valid_config_json());
   ScopedEnvVar env{"RF_FM_SKILL_AUDIO_TCP_PORT"};
+  ScopedEnvVar addr_env{"RF_FM_SKILL_AUDIO_TCP_ADDRESS"};
 
   setenv("RF_FM_SKILL_AUDIO_TCP_PORT", "-1", 1);
   EXPECT_THROW(static_cast<void>(load_config(path)), std::invalid_argument);
 
   setenv("RF_FM_SKILL_AUDIO_TCP_PORT", "65536", 1);
   EXPECT_THROW(static_cast<void>(load_config(path)), std::invalid_argument);
+
+  unsetenv("RF_FM_SKILL_AUDIO_TCP_PORT");
+  setenv("RF_FM_SKILL_AUDIO_TCP_ADDRESS", "not-an-ip", 1);
+  EXPECT_THROW(static_cast<void>(load_config(path)), std::invalid_argument);
+  unsetenv("RF_FM_SKILL_AUDIO_TCP_ADDRESS");
 
   setenv("RF_FM_SKILL_AUDIO_TCP_PORT", "abc", 1);
   EXPECT_THROW(static_cast<void>(load_config(path)), std::invalid_argument);
@@ -1128,6 +1139,17 @@ TEST(DetectionPublishingTest,
   EXPECT_EQ(
       signal.at("CollectorKinematics").at(0).at("Timestamp").get<std::string>(),
       "2026-01-01T00:00:00Z");
+
+  EXPECT_TRUE(publish_detection_if_allowed(
+      loud, config, limiter, start + std::chrono::seconds{1},
+      std::string_view{}, c2_client, report_count));
+  ASSERT_EQ(c2_client.published_reports.size(), 2U);
+  const auto generated_ts = c2_client.published_reports[1]
+                                .at("SignalReport")
+                                .at("MessageHeader")
+                                .at("Timestamp")
+                                .get<std::string>();
+  EXPECT_TRUE(rf_fm_demod::c2::is_valid_uci_timestamp(generated_ts));
 }
 
 TEST(DetectionPublishingTest,
@@ -1630,4 +1652,23 @@ TEST(IddReceiveFlowTest, CommandsMfaStateOperateWhenStatusControlPresent) {
   EXPECT_TRUE(accepted);
   EXPECT_EQ(status_ctrl->getStatus().getMFAState(),
             ams::iface::mel::MFA_State::Operate);
+}
+
+TEST(RuntimeSignalTest, SigtermSetsShutdownAndWakesBlockingWaits) {
+  rf_fm_demod::runtime::reset_shutdown_for_test();
+  rf_fm_demod::runtime::configure_runtime_signal_handling();
+  EXPECT_FALSE(rf_fm_demod::runtime::shutdown_requested());
+
+  ASSERT_EQ(std::raise(SIGTERM), 0);
+  EXPECT_TRUE(rf_fm_demod::runtime::shutdown_requested());
+
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_FALSE(rf_fm_demod::runtime::wait_for_runtime_retry(
+      std::chrono::milliseconds{2000}));
+  ThreadSafeIqQueue queue{4U};
+  EXPECT_FALSE(queue.pop_for(std::chrono::milliseconds{2000}).has_value());
+  EXPECT_LT(std::chrono::steady_clock::now() - start,
+            std::chrono::milliseconds{250});
+
+  rf_fm_demod::runtime::reset_shutdown_for_test();
 }

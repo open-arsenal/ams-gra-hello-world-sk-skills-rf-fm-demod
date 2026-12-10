@@ -140,7 +140,7 @@ The RF FM Demod skill is explicitly integrated against the AMS GRA RF MEL IDD. T
 
 - **Direction:** Output
 - **External party:** `ffplay` or another raw PCM TCP client
-- **Transport:** Configured TCP listener (`audio_output_tcp_port`) binding to `0.0.0.0:<port>`.
+- **Transport:** Configured TCP listener (`audio_output_tcp_port`) binding to `RF_FM_SKILL_AUDIO_TCP_ADDRESS` (defaults to `127.0.0.1` in code, `0.0.0.0` in `Containerfile`).
 - **Schema:** Raw signed 16-bit little-endian mono PCM at `audio_sample_rate_hz`. Decimated audio windows from IQ frames whose normalized power does not exceed `energy_threshold` are squelched (zeroed).
 - **Validation:** Operators must pass matching raw-format settings to the consumer, for example `ffplay -fflags nobuffer -f s16le -ar 32000 -ch_layout mono tcp://127.0.0.1:21602` for 32 kHz output from the default TCP port.
 - **Error handling:** TCP socket read/write failures and disconnects are logged, but the skill continues running and drops audio until another client connects.
@@ -171,7 +171,7 @@ The RF FM Demod skill is explicitly integrated against the AMS GRA RF MEL IDD. T
 - **Direction:** Output
 - **External party:** Process supervisor, shell, or container runtime collecting stderr
 - **Transport:** Standard error
-- **Schema:** spdlog-formatted UTF-8 text. `RF_FM_SKILL_LOG_LEVEL` selects `info`, `debug`, or `trace`. `info` logs lifecycle events, RF MEL operating-state changes, first IQ receipt, SignalReport publication, and retry warnings. `debug` adds periodic IQ throughput, RF gate, and ServiceStatus publication diagnostics. `trace` is accepted for verbose compatibility with related components.
+- **Schema:** spdlog-formatted UTF-8 text. `RF_FM_SKILL_LOG_LEVEL` selects `info`, `debug`, or `trace`. `info` logs lifecycle events, RF MEL operating-state changes, first IQ receipt, periodic 60s `SignalReport` publication summaries, and retry warnings. `debug` adds per-report `SignalReport` logs, periodic IQ throughput, RF gate, and ServiceStatus publication diagnostics. `trace` is accepted for verbose compatibility with related components.
 - **Validation:** Empty or unsupported log levels are startup errors.
 - **Error handling:** Startup failures exit non-zero after writing the error. Retryable runtime C2, ServiceStatus, audio, RF MEL endpoint, RF MEL operating-state rejection, and IQ starvation failures are logged, reported through a best-effort degraded `ServiceStatus` when possible, and retried indefinitely.
 - **Security:** Error text may include the configured file path or C2 endpoint, but does not include config contents or secrets.

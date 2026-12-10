@@ -2,7 +2,7 @@
 
 ## vcpkg pin
 
-The container build pins vcpkg with `VCPKG_REF=56bb2411609227288b70117ead2c47585ba07713`, the vcpkg ref selected for 2026-04-26. Pinning the package manager source makes dependency resolution and container builds reproducible.
+The container build pins vcpkg with `VCPKG_REF=9e593bb18ea69cc5095e012465dcd675a822ed0d`. Pinning the package manager source makes dependency resolution and container builds reproducible.
 
 ## DSP algorithm parity
 
